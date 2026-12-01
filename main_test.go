@@ -1,27 +1,42 @@
 package main
 
-import (
-	"testing"
+import "testing"
 
-	"github.com/egoist/mygo/ui"
-)
+func TestDetectSubKind(t *testing.T) {
+	cases := []struct {
+		text string
+		want SubKind
+	}{
+		{"https://example.com/a?b=1", SubURL},
+		{"www.example.com", SubURL},
+		{"hello@example.com", SubEmail},
+		{"#1677ff", SubColor},
+		{"rgb(22, 119, 255)", SubColor},
+		{"just some text", ""},
+	}
+	for _, c := range cases {
+		if got := detectSubKind(c.text); got != c.want {
+			t.Fatalf("detectSubKind(%q) = %q, want %q", c.text, got, c.want)
+		}
+	}
+}
 
-// The view runs without a window in tests, which click and type as a user
-// would.
-func TestView(t *testing.T) {
-	a := &app{}
-	tt := ui.NewTester(a.view, 480, 360)
-	if err := tt.Click("+"); err != nil {
-		t.Fatal(err)
+func TestSummarize(t *testing.T) {
+	long := make([]rune, 600)
+	for i := range long {
+		long[i] = 'a'
 	}
-	if a.count != 1 || !tt.HasText("1") {
-		t.Errorf("count %d after a click, texts %q", a.count, tt.Texts())
+	got := summarize(string(long))
+	if len([]rune(got)) != 501 {
+		t.Fatalf("summarize length = %d, want 501", len([]rune(got)))
 	}
-	if err := tt.Click("Name"); err != nil {
-		t.Fatal(err)
+}
+
+func TestRetentionDuration(t *testing.T) {
+	if retentionDuration(1, "days").Hours() != 24 {
+		t.Fatal("one day should be 24 hours")
 	}
-	tt.Type("Ada")
-	if !tt.HasText("Hello, Ada!") {
-		t.Errorf("texts %q after typing a name", tt.Texts())
+	if retentionDuration(1, "weeks").Hours() != 7*24 {
+		t.Fatal("one week should be 168 hours")
 	}
 }

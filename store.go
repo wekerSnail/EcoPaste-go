@@ -1,0 +1,592 @@
+package main
+
+import (
+	"crypto/rand"
+	"crypto/sha1"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+// Store 提供历史记录、分组与来源应用的本地持久化。
+type Store struct {
+	db  *sql.DB
+	dir string
+}
+
+func newID() string {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b[:])
+}
+
+func hashBytes(b []byte) string {
+	sum := sha1.Sum(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// OpenStore 打开（或创建）数据库并建表。
+func OpenStore(dir string) (*Store, error) {
+	if err := os.MkdirAll(filepath.Join(dir, "images"), 0o755); err != nil {
+		return nil, err
+	}
+	dsn := "file:" + filepath.ToSlash(filepath.Join(dir, "ecopaste.db")) +
+		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	s := &Store{db: db, dir: dir}
+	if err := s.migrate(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+// ImagesDir 是图片资源目录。
+func (s *Store) ImagesDir() string { return filepath.Join(s.dir, "images") }
+
+// DBPath 返回数据库文件路径。
+func (s *Store) DBPath() string { return filepath.Join(s.dir, "ecopaste.db") }
+
+func (s *Store) migrate() error {
+	_, err := s.db.Exec(`
+CREATE TABLE IF NOT EXISTS clipboard_groups (
+	id          TEXT PRIMARY KEY,
+	name        TEXT NOT NULL,
+	icon        TEXT NOT NULL,
+	is_hidden   INTEGER NOT NULL DEFAULT 0,
+	sort_order  INTEGER NOT NULL DEFAULT 0,
+	created_at  TEXT NOT NULL,
+	updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS clipboard_apps (
+	id          TEXT PRIMARY KEY,
+	name        TEXT NOT NULL,
+	path        TEXT NOT NULL DEFAULT '',
+	platform    TEXT NOT NULL,
+	created_at  TEXT NOT NULL,
+	updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS clipboard_items (
+	id            TEXT PRIMARY KEY,
+	kind          TEXT NOT NULL,
+	sub_kind      TEXT,
+	group_id      TEXT REFERENCES clipboard_groups(id) ON DELETE SET NULL,
+	source_app_id TEXT REFERENCES clipboard_apps(id) ON DELETE SET NULL,
+	content       TEXT NOT NULL,
+	content_hash  TEXT NOT NULL,
+	search_text   TEXT,
+	summary       TEXT,
+	file_types    TEXT,
+	size          INTEGER,
+	width         INTEGER,
+	height        INTEGER,
+	use_count     INTEGER NOT NULL DEFAULT 1,
+	is_favorite   INTEGER NOT NULL DEFAULT 0,
+	is_pinned     INTEGER NOT NULL DEFAULT 0,
+	is_sensitive  INTEGER NOT NULL DEFAULT 0,
+	platform      TEXT NOT NULL,
+	note          TEXT,
+	created_at    TEXT NOT NULL,
+	updated_at    TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_clipboard_items_hash ON clipboard_items (content_hash);
+CREATE INDEX IF NOT EXISTS idx_clipboard_items_updated ON clipboard_items (updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_clipboard_items_kind ON clipboard_items (kind);
+`)
+	return err
+}
+
+func nowText() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+
+func parseTime(v string) time.Time {
+	t, err := time.Parse(time.RFC3339Nano, v)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+// InsertItem 写入一条记录。
+func (s *Store) InsertItem(it *Item) error {
+	_, err := s.db.Exec(`
+INSERT INTO clipboard_items
+(id, kind, sub_kind, group_id, source_app_id, content, content_hash, search_text, summary,
+ file_types, size, width, height, use_count, is_favorite, is_pinned, is_sensitive,
+ platform, note, created_at, updated_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		it.ID, it.Kind, nullString(string(it.SubKind)), nullString(it.GroupID), nullString(it.SourceAppID),
+		it.Content, it.ContentHash, it.SearchText, it.Summary, nullString(it.FileTypes),
+		it.Size, it.Width, it.Height, it.UseCount, boolInt(it.IsFavorite), boolInt(it.IsPinned),
+		boolInt(it.IsSensitive), it.Platform, nullString(it.Note), nowText(), nowText())
+	return err
+}
+
+// TouchItem 更新使用次数与更新时间（重复复制时）。
+func (s *Store) TouchItem(id string) error {
+	_, err := s.db.Exec(`UPDATE clipboard_items SET use_count = use_count + 1, updated_at = ? WHERE id = ?`, nowText(), id)
+	return err
+}
+
+// FindByHash 返回内容哈希对应的最近一条记录。
+func (s *Store) FindByHash(hash string) (*Item, error) {
+	row := s.db.QueryRow(`SELECT id, kind, COALESCE(sub_kind,''), content, is_favorite, is_pinned
+		FROM clipboard_items WHERE content_hash = ? ORDER BY updated_at DESC LIMIT 1`, hash)
+	var it Item
+	if err := row.Scan(&it.ID, &it.Kind, &it.SubKind, &it.Content, &it.IsFavorite, &it.IsPinned); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &it, nil
+}
+
+func (s *Store) where(f Filter) (string, []any) {
+	var clauses []string
+	var args []any
+	if f.Range == "favorite" {
+		clauses = append(clauses, "i.is_favorite = 1")
+	}
+	switch f.Category {
+	case "text":
+		clauses = append(clauses, "i.kind = 'text'")
+	case "image":
+		clauses = append(clauses, "i.kind = 'image'")
+	case "files":
+		clauses = append(clauses, "i.kind = 'files'")
+	}
+	if f.GroupID != "" {
+		clauses = append(clauses, "i.group_id = ?")
+		args = append(args, f.GroupID)
+	}
+	if kw := strings.TrimSpace(f.Keyword); kw != "" {
+		clauses = append(clauses, "(i.search_text LIKE ? OR i.note LIKE ?)")
+		like := "%" + kw + "%"
+		args = append(args, like, like)
+	}
+	if len(clauses) == 0 {
+		return "", args
+	}
+	return " WHERE " + strings.Join(clauses, " AND "), args
+}
+
+// ListItems 返回一页记录与当前过滤下的总数。
+func (s *Store) ListItems(f Filter) (ItemPage, error) {
+	where, args := s.where(f)
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM clipboard_items i`+where, args...).Scan(&total); err != nil {
+		return ItemPage{}, err
+	}
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	q := `SELECT i.id, i.kind, COALESCE(i.sub_kind,''), COALESCE(i.group_id,''), COALESCE(i.source_app_id,''),
+		i.content, i.content_hash, COALESCE(i.search_text,''), COALESCE(i.summary,''), COALESCE(i.file_types,''),
+		COALESCE(i.size,0), COALESCE(i.width,0), COALESCE(i.height,0), i.use_count,
+		i.is_favorite, i.is_pinned, i.is_sensitive, i.platform, COALESCE(i.note,''),
+		i.created_at, i.updated_at, COALESCE(a.name,''), COALESCE(a.path,'')
+		FROM clipboard_items i LEFT JOIN clipboard_apps a ON a.id = i.source_app_id` + where +
+		` ORDER BY i.is_pinned DESC, i.updated_at DESC LIMIT ? OFFSET ?`
+	rows, err := s.db.Query(q, append(args, limit, f.Offset)...)
+	if err != nil {
+		return ItemPage{}, err
+	}
+	defer rows.Close()
+
+	items := make([]Item, 0, limit)
+	for rows.Next() {
+		var it Item
+		var fav, pin, sensitive int
+		var created, updated string
+		if err := rows.Scan(&it.ID, &it.Kind, &it.SubKind, &it.GroupID, &it.SourceAppID,
+			&it.Content, &it.ContentHash, &it.SearchText, &it.Summary, &it.FileTypes,
+			&it.Size, &it.Width, &it.Height, &it.UseCount, &fav, &pin, &sensitive,
+			&it.Platform, &it.Note, &created, &updated, &it.SourceAppName, &it.SourceAppPath); err != nil {
+			return ItemPage{}, err
+		}
+		it.IsFavorite = fav != 0
+		it.IsPinned = pin != 0
+		it.IsSensitive = sensitive != 0
+		it.CreatedAt = parseTime(created)
+		it.UpdatedAt = parseTime(updated)
+		it.CreatedAtText = formatItemTime(it.CreatedAt)
+		if it.Kind == KindImage {
+			it.ImageFile = filepath.Join(s.ImagesDir(), it.Content)
+		}
+		items = append(items, it)
+	}
+	return ItemPage{Items: items, Total: total}, rows.Err()
+}
+
+// GetItem 按 ID 读取一条记录。
+func (s *Store) GetItem(id string) (*Item, error) {
+	var it Item
+	var fav, pin, sensitive int
+	var created, updated string
+	row := s.db.QueryRow(`SELECT i.id, i.kind, COALESCE(i.sub_kind,''), COALESCE(i.group_id,''), COALESCE(i.source_app_id,''),
+		i.content, i.content_hash, COALESCE(i.search_text,''), COALESCE(i.summary,''), COALESCE(i.file_types,''),
+		COALESCE(i.size,0), COALESCE(i.width,0), COALESCE(i.height,0), i.use_count,
+		i.is_favorite, i.is_pinned, i.is_sensitive, i.platform, COALESCE(i.note,''),
+		i.created_at, i.updated_at, COALESCE(a.name,''), COALESCE(a.path,'')
+		FROM clipboard_items i LEFT JOIN clipboard_apps a ON a.id = i.source_app_id WHERE i.id = ?`, id)
+	if err := row.Scan(&it.ID, &it.Kind, &it.SubKind, &it.GroupID, &it.SourceAppID,
+		&it.Content, &it.ContentHash, &it.SearchText, &it.Summary, &it.FileTypes,
+		&it.Size, &it.Width, &it.Height, &it.UseCount, &fav, &pin, &sensitive,
+		&it.Platform, &it.Note, &created, &updated, &it.SourceAppName, &it.SourceAppPath); err != nil {
+		return nil, err
+	}
+	it.IsFavorite = fav != 0
+	it.IsPinned = pin != 0
+	it.IsSensitive = sensitive != 0
+	it.CreatedAt = parseTime(created)
+	it.UpdatedAt = parseTime(updated)
+	it.CreatedAtText = formatItemTime(it.CreatedAt)
+	if it.Kind == KindImage {
+		it.ImageFile = filepath.Join(s.ImagesDir(), it.Content)
+	}
+	return &it, nil
+}
+
+// SetFavorite 设置收藏状态并返回新状态。
+func (s *Store) SetFavorite(id string, favorite bool) (bool, error) {
+	_, err := s.db.Exec(`UPDATE clipboard_items SET is_favorite = ?, updated_at = ? WHERE id = ?`, boolInt(favorite), nowText(), id)
+	return favorite, err
+}
+
+// SetPinned 设置置顶状态并返回新状态。
+func (s *Store) SetPinned(id string, pinned bool) (bool, error) {
+	_, err := s.db.Exec(`UPDATE clipboard_items SET is_pinned = ?, updated_at = ? WHERE id = ?`, boolInt(pinned), nowText(), id)
+	return pinned, err
+}
+
+// SetNote 更新备注。
+func (s *Store) SetNote(id, note string) error {
+	_, err := s.db.Exec(`UPDATE clipboard_items SET note = ?, updated_at = ? WHERE id = ?`, nullString(note), nowText(), id)
+	return err
+}
+
+// SetGroup 把条目移动到分组。
+func (s *Store) SetGroup(id, groupID string) error {
+	_, err := s.db.Exec(`UPDATE clipboard_items SET group_id = ?, updated_at = ? WHERE id = ?`, nullString(groupID), nowText(), id)
+	return err
+}
+
+// DeleteItem 删除一条记录，并删除其图片资源。
+func (s *Store) DeleteItem(id string) error {
+	it, err := s.GetItem(id)
+	if err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`DELETE FROM clipboard_items WHERE id = ?`, id); err != nil {
+		return err
+	}
+	if it.Kind == KindImage {
+		_ = os.Remove(filepath.Join(s.ImagesDir(), it.Content))
+	}
+	return nil
+}
+
+// ClearItems 清空历史；受保护条目按参数决定是否删除。
+func (s *Store) ClearItems(deleteFavorites, deletePinned bool) (int, error) {
+	var clauses []string
+	if !deleteFavorites {
+		clauses = append(clauses, "is_favorite = 0")
+	}
+	if !deletePinned {
+		clauses = append(clauses, "is_pinned = 0")
+	}
+	where := ""
+	if len(clauses) > 0 {
+		where = " WHERE " + strings.Join(clauses, " AND ")
+	}
+	rows, err := s.db.Query(`SELECT id, kind, content FROM clipboard_items`+where)
+	if err != nil {
+		return 0, err
+	}
+	type victim struct{ id, kind, content string }
+	var victims []victim
+	for rows.Next() {
+		var v victim
+		if err := rows.Scan(&v.id, &v.kind, &v.content); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		victims = append(victims, v)
+	}
+	rows.Close()
+	for _, v := range victims {
+		if _, err := s.db.Exec(`DELETE FROM clipboard_items WHERE id = ?`, v.id); err != nil {
+			return 0, err
+		}
+		if v.kind == string(KindImage) {
+			_ = os.Remove(filepath.Join(s.ImagesDir(), v.content))
+		}
+	}
+	return len(victims), nil
+}
+
+// Cleanup 按保留策略清理历史，返回删除条数。
+func (s *Store) Cleanup(settings Settings) int {
+	removed := 0
+	h := settings.Clipboard.History
+	if h.Retention.Value > 0 && h.Retention.Unit != "" && h.Retention.Unit != "forever" {
+		cutoff := time.Now().Add(-retentionDuration(h.Retention.Value, h.Retention.Unit))
+		rows, err := s.db.Query(`SELECT id, kind, content FROM clipboard_items
+			WHERE is_favorite = 0 AND is_pinned = 0 AND updated_at < ?`, cutoff.UTC().Format(time.RFC3339Nano))
+		if err == nil {
+			type victim struct{ id, kind, content string }
+			var victims []victim
+			for rows.Next() {
+				var v victim
+				if rows.Scan(&v.id, &v.kind, &v.content) == nil {
+					victims = append(victims, v)
+				}
+			}
+			rows.Close()
+			for _, v := range victims {
+				_, _ = s.db.Exec(`DELETE FROM clipboard_items WHERE id = ?`, v.id)
+				if v.kind == string(KindImage) {
+					_ = os.Remove(filepath.Join(s.ImagesDir(), v.content))
+				}
+				removed++
+			}
+		}
+	}
+	if h.MaxCount > 0 {
+		rows, err := s.db.Query(`SELECT id, kind, content FROM clipboard_items
+			WHERE is_favorite = 0 AND is_pinned = 0
+			ORDER BY updated_at DESC LIMIT -1 OFFSET ?`, h.MaxCount)
+		if err == nil {
+			type victim struct{ id, kind, content string }
+			var victims []victim
+			for rows.Next() {
+				var v victim
+				if rows.Scan(&v.id, &v.kind, &v.content) == nil {
+					victims = append(victims, v)
+				}
+			}
+			rows.Close()
+			for _, v := range victims {
+				_, _ = s.db.Exec(`DELETE FROM clipboard_items WHERE id = ?`, v.id)
+				if v.kind == string(KindImage) {
+					_ = os.Remove(filepath.Join(s.ImagesDir(), v.content))
+				}
+				removed++
+			}
+		}
+	}
+	return removed
+}
+
+func retentionDuration(value int, unit string) time.Duration {
+	switch unit {
+	case "hours":
+		return time.Duration(value) * time.Hour
+	case "days":
+		return time.Duration(value) * 24 * time.Hour
+	case "weeks":
+		return time.Duration(value) * 7 * 24 * time.Hour
+	case "months":
+		return time.Duration(value) * 30 * 24 * time.Hour
+	}
+	return 365 * 24 * time.Hour
+}
+
+// RemoveOrphanImages 删除没有被任何记录引用的图片文件。
+func (s *Store) RemoveOrphanImages() (removed int, bytes int64) {
+	referenced := map[string]bool{}
+	rows, err := s.db.Query(`SELECT content FROM clipboard_items WHERE kind = 'image'`)
+	if err == nil {
+		for rows.Next() {
+			var name string
+			if rows.Scan(&name) == nil {
+				referenced[name] = true
+			}
+		}
+		rows.Close()
+	}
+	entries, err := os.ReadDir(s.ImagesDir())
+	if err != nil {
+		return 0, 0
+	}
+	for _, e := range entries {
+		if e.IsDir() || referenced[e.Name()] {
+			continue
+		}
+		full := filepath.Join(s.ImagesDir(), e.Name())
+		if fi, err := e.Info(); err == nil {
+			bytes += fi.Size()
+		}
+		if os.Remove(full) == nil {
+			removed++
+		}
+	}
+	return removed, bytes
+}
+
+// EnsureApp 记录来源应用并返回其 ID。
+func (s *Store) EnsureApp(name, path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	id := hashBytes([]byte(strings.ToLower(path)))[:16]
+	now := nowText()
+	_, _ = s.db.Exec(`INSERT INTO clipboard_apps (id, name, path, platform, created_at, updated_at)
+		VALUES (?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET name = excluded.name, path = excluded.path, updated_at = excluded.updated_at`,
+		id, name, path, platformName(), now, now)
+	return id
+}
+
+// GetApp 读取来源应用。
+func (s *Store) GetApp(id string) *AppInfo {
+	if id == "" {
+		return nil
+	}
+	row := s.db.QueryRow(`SELECT id, name, path, created_at, updated_at FROM clipboard_apps WHERE id = ?`, id)
+	var a AppInfo
+	var created, updated string
+	if err := row.Scan(&a.ID, &a.Name, &a.Path, &created, &updated); err != nil {
+		return nil
+	}
+	a.CreatedAt = parseTime(created)
+	a.UpdatedAt = parseTime(updated)
+	return &a
+}
+
+// ListGroups 返回全部分组。
+func (s *Store) ListGroups() ([]Group, error) {
+	rows, err := s.db.Query(`SELECT id, name, icon, is_hidden, sort_order, created_at, updated_at
+		FROM clipboard_groups ORDER BY sort_order, created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Group
+	for rows.Next() {
+		var g Group
+		var hidden int
+		var created, updated string
+		if err := rows.Scan(&g.ID, &g.Name, &g.Icon, &hidden, &g.SortOrder, &created, &updated); err != nil {
+			return nil, err
+		}
+		g.IsHidden = hidden != 0
+		g.CreatedAt = parseTime(created)
+		g.UpdatedAt = parseTime(updated)
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// CreateGroup 新建分组。
+func (s *Store) CreateGroup(name, icon string) (*Group, error) {
+	var maxOrder int
+	_ = s.db.QueryRow(`SELECT COALESCE(MAX(sort_order),0) FROM clipboard_groups`).Scan(&maxOrder)
+	g := &Group{ID: newID(), Name: strings.TrimSpace(name), Icon: icon, SortOrder: maxOrder + 1}
+	now := nowText()
+	_, err := s.db.Exec(`INSERT INTO clipboard_groups (id, name, icon, is_hidden, sort_order, created_at, updated_at)
+		VALUES (?,?,?,0,?,?,?)`, g.ID, g.Name, g.Icon, g.SortOrder, now, now)
+	if err != nil {
+		return nil, err
+	}
+	return g, nil
+}
+
+// UpdateGroup 更新分组名称与图标。
+func (s *Store) UpdateGroup(id, name, icon string) error {
+	_, err := s.db.Exec(`UPDATE clipboard_groups SET name = ?, icon = ?, updated_at = ? WHERE id = ?`,
+		strings.TrimSpace(name), icon, nowText(), id)
+	return err
+}
+
+// DeleteGroup 删除分组，条目回到未分组。
+func (s *Store) DeleteGroup(id string) error {
+	_, err := s.db.Exec(`DELETE FROM clipboard_groups WHERE id = ?`, id)
+	return err
+}
+
+// StorageUsage 统计数据占用。
+type StorageUsage struct {
+	TotalBytes    int64 `json:"totalBytes"`
+	DatabaseBytes int64 `json:"databaseBytes"`
+	ResourcesBytes int64 `json:"resourcesBytes"`
+	SettingsBytes int64 `json:"settingsBytes"`
+}
+
+// Usage 计算存储占用。
+func (s *Store) Usage(settingsPath string) StorageUsage {
+	var u StorageUsage
+	if fi, err := os.Stat(s.DBPath()); err == nil {
+		u.DatabaseBytes = fi.Size()
+	}
+	_ = filepath.WalkDir(s.ImagesDir(), func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if fi, err := d.Info(); err == nil {
+				u.ResourcesBytes += fi.Size()
+			}
+		}
+		return nil
+	})
+	if fi, err := os.Stat(settingsPath); err == nil {
+		u.SettingsBytes = fi.Size()
+	}
+	u.TotalBytes = u.DatabaseBytes + u.ResourcesBytes + u.SettingsBytes
+	return u
+}
+
+func boolInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+func nullString(v string) any {
+	if strings.TrimSpace(v) == "" {
+		return nil
+	}
+	return v
+}
+
+// FilesContent 把路径数组编码为数据库存储格式。
+func FilesContent(paths []string) string {
+	b, _ := json.Marshal(paths)
+	return string(b)
+}
+
+func formatItemTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	local := t.Local()
+	now := time.Now()
+	sameDay := local.Year() == now.Year() && local.YearDay() == now.YearDay()
+	if sameDay {
+		return local.Format("15:04")
+	}
+	if local.Year() == now.Year() {
+		return local.Format("01-02 15:04")
+	}
+	return local.Format("2006-01-02 15:04")
+}

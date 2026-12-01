@@ -1,0 +1,140 @@
+package main
+
+import (
+	"image/png"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func savePNG(t *testing.T, name string, tt *ui.Tester) {
+	t.Helper()
+	dir := os.Getenv("ECOPASTE_SNAPSHOT_DIR")
+	if dir == "" {
+		dir = os.TempDir()
+	}
+	f, err := os.Create(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, tt.Image()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSnapshots(t *testing.T) {
+	dir := t.TempDir()
+	settings, err := OpenSettings(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	app := &App{version: appVersion, dataDir: dir, settings: settings, store: store}
+
+	base := time.Now().Add(-5 * time.Minute)
+	items := []*Item{
+		{ID: "1", Kind: KindText, Content: "第一条测试文本", SearchText: "第一条测试文本", Summary: "第一条测试文本",
+			ContentHash: "h1", Platform: "windows", CreatedAt: base, UpdatedAt: base},
+		{ID: "2", Kind: KindText, SubKind: SubColor, Content: "#52c41a", SearchText: "#52c41a", Summary: "#52c41a",
+			ContentHash: "h2", Platform: "windows", CreatedAt: base.Add(time.Minute), UpdatedAt: base.Add(time.Minute)},
+		{ID: "3", Kind: KindText, SubKind: SubURL, Content: "https://github.com/EcoPasteHub/EcoPaste",
+			SearchText: "https://github.com/EcoPasteHub/EcoPaste", Summary: "https://github.com/EcoPasteHub/EcoPaste",
+			ContentHash: "h3", Platform: "windows", CreatedAt: base.Add(2 * time.Minute), UpdatedAt: base.Add(2 * time.Minute)},
+		{ID: "4", Kind: KindText, Content: "一段较长的普通文本，用来检查多行裁剪与换行效果。EcoPaste 是一个跨平台的剪贴板管理工具，支持文本、图片和文件。",
+			SearchText: "一段较长的普通文本，用来检查多行裁剪与换行效果。EcoPaste 是一个跨平台的剪贴板管理工具，支持文本、图片和文件。",
+			Summary: "一段较长的普通文本，用来检查多行裁剪与换行效果。EcoPaste 是一个跨平台的剪贴板管理工具，支持文本、图片和文件。",
+			ContentHash: "h4", Platform: "windows", CreatedAt: base.Add(3 * time.Minute), UpdatedAt: base.Add(3 * time.Minute)},
+	}
+	for _, it := range items {
+		if err := store.InsertItem(it); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	app.clipUI = newClipboardUI(app)
+	app.clipUI.reload()
+	tt := ui.NewTester(app.clipUI.view, 360, 600)
+	savePNG(t, "snap-clipboard.png", tt)
+
+	app.previewUI = newPreviewUI(app)
+	app.previewUI.SetItem(items[3])
+	ptv := ui.NewTester(app.previewUI.view, 420, 480)
+	savePNG(t, "snap-preview.png", ptv)
+	app.previewUI.SetItem(items[2])
+	ptv.Frame()
+	savePNG(t, "snap-preview-link.png", ptv)
+
+	// hover 第一张卡片，显示快捷操作。
+	tt.Move(180, 130)
+	tt.Frame()
+	savePNG(t, "snap-clipboard-hover.png", tt)
+	app.clipUI.noteItemID = "4"
+	app.clipUI.noteDraft = "这是一条备注"
+	app.clipUI.noteOpen = true
+	tt.Frame()
+	savePNG(t, "snap-note-modal.png", tt)
+	app.clipUI.noteOpen = false
+	tt.Frame()
+
+	// 搜索过滤。
+	tt.Click("搜索")
+	tt.Type("github")
+	tt.Frame()
+	savePNG(t, "snap-clipboard-search.png", tt)
+	if !tt.HasText("共 1 条") {
+		t.Fatalf("search should leave one item, texts: %v", tt.Texts())
+	}
+	app.clipUI.query = ""
+	app.clipUI.reload()
+	tt.Frame()
+
+	// 右键菜单。
+	if err := tt.RightClick("第一条测试文本"); err != nil {
+		t.Logf("right click: %v", err)
+	} else {
+		t.Logf("menu: %v", tt.Menu())
+		tt.CloseMenu()
+	}
+
+	// 深色主题。
+	app.clipUI.query = ""
+	app.clipUI.reload()
+	settings.Update(func(s *Settings) { s.Appearance.Theme = ThemeDark })
+	app.clipUI.reload()
+	tt.SetDark(true)
+	tt.Frame()
+	savePNG(t, "snap-clipboard-dark.png", tt)
+	settings.Update(func(s *Settings) { s.Appearance.Theme = ThemeAuto })
+	tt.SetDark(false)
+	tt.Frame()
+
+	// 偏好设置各页。
+	app.prefUI = newPreferencesUI(app)
+	pt := ui.NewTester(app.prefUI.view, 960, 600)
+	savePNG(t, "snap-pref-general.png", pt)
+	for _, tab := range []struct{ label, file string }{
+		{"外观", "snap-pref-appearance.png"},
+		{"剪贴板", "snap-pref-clipboard.png"},
+		{"快捷键", "snap-pref-shortcuts.png"},
+		{"存储", "snap-pref-storage.png"},
+		{"关于", "snap-pref-about.png"},
+	} {
+		if err := pt.Click(tab.label); err != nil {
+			t.Fatalf("click %s: %v", tab.label, err)
+		}
+		savePNG(t, tab.file, pt)
+	}
+
+	// 英文界面。
+	settings.Update(func(s *Settings) { s.Appearance.Language = LangEnUS })
+	et := ui.NewTester(app.clipUI.view, 360, 600)
+	savePNG(t, "snap-clipboard-en.png", et)
+}
