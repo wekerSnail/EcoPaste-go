@@ -91,6 +91,9 @@ func setClipboardPassiveHooks(win *mygo.Window, onOutsideClick func()) {}
 
 func clearClipboardPassiveHooks() {}
 
+// setClipboardQuickPaste 在非 Windows 平台没有被动键盘钩子，无需触发通道。
+func setClipboardQuickPaste(fn func(int), prefix string) {}
+
 // foregroundTextEditing 只在 Windows 上识别；其它平台不跳过聚焦。
 func foregroundTextEditing() bool { return false }
 

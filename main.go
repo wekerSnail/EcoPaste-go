@@ -73,6 +73,7 @@ func (a *App) afterSettingsChange(old, next Settings) {
 	}
 	if old.Shortcuts != next.Shortcuts {
 		a.registerShortcuts()
+		a.syncClipboardQuickPaste()
 		if old.Shortcuts.WinV != next.Shortcuts.WinV {
 			a.syncWinV()
 		}
@@ -132,6 +133,7 @@ func (a *App) ensureClipboardWindow() {
 	win.OnBlur(func() {
 		if a.clipUI.pinned {
 			setClipboardPassiveHooks(a.clipboardWin, a.hideClipboardOutside)
+			a.syncClipboardQuickPaste()
 			return
 		}
 		a.hideClipboard()
@@ -220,6 +222,25 @@ func (a *App) showClipboard() {
 func (a *App) showClipboardInactive() {
 	a.clipboardWin.ShowInactive()
 	setClipboardPassiveHooks(a.clipboardWin, a.hideClipboardOutside)
+	a.syncClipboardQuickPaste()
+}
+
+// quickPaste 供被动模式键盘钩子调用：粘贴第 index 项并触发重绘。
+func (a *App) quickPaste(index int) {
+	win := a.clipboardWin
+	if win == nil || win.IsDestroyed() || !win.IsVisible() {
+		return
+	}
+	a.clipUI.pasteNthItem(index)
+	win.Invalidate()
+}
+
+// syncClipboardQuickPaste 把当前的快捷粘贴前缀同步给被动模式钩子。
+func (a *App) syncClipboardQuickPaste() {
+	if a.clipUI == nil {
+		return
+	}
+	setClipboardQuickPaste(a.quickPaste, a.settings.Get().Shortcuts.Panel.PasteNth)
 }
 
 // activateClipboard 把不激活显示的窗口升级为聚焦窗口并聚焦搜索框。钩子不在此

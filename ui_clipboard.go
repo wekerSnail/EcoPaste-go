@@ -1088,25 +1088,30 @@ func (a *ClipboardUI) handleShortcuts(c *ui.Context) {
 		keys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9, ui.Key0}
 		for i, k := range keys {
 			if c.Shortcut(mods, k) {
-				idx := i
-				if idx < len(a.items) {
-					it := a.items[idx]
-					plain := a.app.settings.Get().Clipboard.Content.PastePlain
-					a.pending = func() {
-						_ = a.app.clip.WriteItem(&it, plain)
-						if a.app.settings.Get().Clipboard.Content.UpdateOnReuse {
-							_ = a.app.store.TouchItem(it.ID)
-						}
-						a.app.hideClipboard()
-						go func() {
-							time.Sleep(90 * time.Millisecond)
-							mygo.RunOnMain(sendPasteKeystroke)
-						}()
-					}
-				}
+				a.pasteNthItem(i)
 				break
 			}
 		}
+	}
+}
+
+// pasteNthItem 安排粘贴列表中的第 index 项，供快捷键与被动模式钩子共用。
+func (a *ClipboardUI) pasteNthItem(index int) {
+	if index < 0 || index >= len(a.items) {
+		return
+	}
+	it := a.items[index]
+	plain := a.app.settings.Get().Clipboard.Content.PastePlain
+	a.pending = func() {
+		_ = a.app.clip.WriteItem(&it, plain)
+		if a.app.settings.Get().Clipboard.Content.UpdateOnReuse {
+			_ = a.app.store.TouchItem(it.ID)
+		}
+		a.app.hideClipboard()
+		go func() {
+			time.Sleep(90 * time.Millisecond)
+			mygo.RunOnMain(sendPasteKeystroke)
+		}()
 	}
 }
 

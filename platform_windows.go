@@ -16,6 +16,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
+	"github.com/egoist/mygo/ui"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -353,6 +354,7 @@ const (
 	wmMButtonDown = 0x0207
 	wmXButtonDown = 0x020B
 
+	vkShift  = 0x10
 	vkMenu   = 0x12
 	vkTab    = 0x09
 	vkReturn = 0x0D
@@ -394,6 +396,10 @@ var (
 	clipOutsideMu sync.Mutex
 	clipOutside   func()
 
+	clipQuickMu     sync.RWMutex
+	clipQuickFn     func(int)
+	clipQuickPrefix atomic.Uint32
+
 	clipConsumedMu sync.Mutex
 	clipConsumed   = map[uint32]bool{}
 
@@ -429,6 +435,88 @@ func clearClipboardPassiveHooks() {
 	if tid != 0 {
 		procPostThreadMessageW.Call(uintptr(tid), wmQuit, 0, 0)
 	}
+}
+
+// setClipboardQuickPaste 注册“前缀修饰键 + 数字”的快捷粘贴通道：窗口未聚焦
+// 时键盘钩子直接回调 fn，而不是伪造按键（窗口没有焦点时收不到修饰键状态）。
+func setClipboardQuickPaste(fn func(int), prefix string) {
+	clipQuickMu.Lock()
+	clipQuickFn = fn
+	clipQuickMu.Unlock()
+	var vk uint32
+	if mods, ok := parseModifierPrefix(prefix); ok {
+		switch mods {
+		case ui.Ctrl:
+			vk = vkControl
+		case ui.Alt:
+			vk = vkMenu
+		case ui.Shift:
+			vk = vkShift
+		case ui.Super:
+			vk = vkLWin
+		}
+	}
+	clipQuickPrefix.Store(vk)
+}
+
+func clipQuickPasteFunc() func(int) {
+	clipQuickMu.RLock()
+	defer clipQuickMu.RUnlock()
+	return clipQuickFn
+}
+
+// quickPasteDigit 把数字键的虚拟键码映射为列表下标，0 键对应第 10 项。
+func quickPasteDigit(vk uint32) int {
+	switch {
+	case vk >= 0x31 && vk <= 0x39:
+		return int(vk - 0x31)
+	case vk == 0x30:
+		return 9
+	}
+	return -1
+}
+
+// clipQuickPasteKey 处理前缀修饰键 + 数字的按下与抬起，报告是否已消费。
+func clipQuickPasteKey(msg, vk uint32) bool {
+	index := quickPasteDigit(vk)
+	if index < 0 {
+		return false
+	}
+	fn := clipQuickPasteFunc()
+	if fn == nil {
+		return false
+	}
+	down := msg == wmKeyDown || msg == wmSysKeyDown
+	up := msg == wmKeyUp || msg == wmSysKeyUp
+	if !down && !up {
+		return false
+	}
+	if down {
+		prefix := clipQuickPrefix.Load()
+		if prefix == 0 || !isAsyncKeyDown(uintptr(prefix)) {
+			return false
+		}
+	}
+	clipConsumedMu.Lock()
+	repeat := clipConsumed[vk]
+	if down {
+		clipConsumed[vk] = true
+	}
+	used := clipConsumed[vk]
+	if up {
+		delete(clipConsumed, vk)
+	}
+	clipConsumedMu.Unlock()
+	if down {
+		// 按住数字只触发一次粘贴。
+		if !repeat {
+			go func() {
+				mygo.RunOnMain(func() { fn(index) })
+			}()
+		}
+		return true
+	}
+	return used
 }
 
 func startClipboardHookLoop() {
@@ -506,11 +594,18 @@ func clipboardHookActive() bool {
 }
 
 func clipKeyboardHookProc(code int32, wparam, lparam uintptr) uintptr {
-	if code < 0 || lparam == 0 || !clipboardHookActive() || clipKeyboardModifierDown() {
+	if code < 0 || lparam == 0 || !clipboardHookActive() {
 		return callNextHook(code, wparam, lparam)
 	}
 	kbd := (*kbdLLHookStruct)(pointerFromUintptr(lparam))
-	if kbd.flags&llkhfInjected != 0 || clipSurfaceHWND.Load() == 0 || !clipForwardKey(kbd.vkCode) {
+	if kbd.flags&llkhfInjected != 0 || clipSurfaceHWND.Load() == 0 {
+		return callNextHook(code, wparam, lparam)
+	}
+	// 窗口未聚焦时也响应“前缀修饰键 + 数字”，并吞掉这次按键。
+	if clipQuickPasteKey(uint32(wparam), kbd.vkCode) {
+		return 1
+	}
+	if clipKeyboardModifierDown() || !clipForwardKey(kbd.vkCode) {
 		return callNextHook(code, wparam, lparam)
 	}
 
