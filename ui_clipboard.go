@@ -913,6 +913,11 @@ func (a *ClipboardUI) onRowClick(it *Item) {
 	if a.selected < 0 {
 		return
 	}
+	// RowClicked 不会让引擎再构建一遍，而高亮是在构建时按 selected 算的，
+	// 这里主动请求重建，否则要等到下一个事件才刷新选中态。
+	if a.app.clipboardWin != nil && !a.app.clipboardWin.IsDestroyed() {
+		a.app.clipboardWin.Invalidate()
+	}
 	switch a.app.settings.Get().Clipboard.Content.AutoPaste {
 	case AutoPasteSingleClickPaste:
 		if a.selected >= 0 && a.selected < len(a.items) && a.items[a.selected].ID == it.ID {
