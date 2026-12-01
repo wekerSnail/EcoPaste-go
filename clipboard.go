@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -26,6 +27,8 @@ type ClipboardService struct {
 
 	lastHash string
 	lastAt   time.Time
+
+	paused atomic.Bool
 
 	ch chan *captured
 
@@ -61,6 +64,12 @@ func (s *ClipboardService) Stop() {
 	}
 }
 
+// SetPaused 暂停或恢复剪贴板采集（不影响已有历史与粘贴）。
+func (s *ClipboardService) SetPaused(paused bool) { s.paused.Store(paused) }
+
+// Paused 返回当前是否暂停采集。
+func (s *ClipboardService) Paused() bool { return s.paused.Load() }
+
 // suppress 让接下来的一次剪贴板变化不被采集（自己写回剪贴板时使用）。
 func (s *ClipboardService) suppress(hash string) {
 	s.mu.Lock()
@@ -80,6 +89,9 @@ func (s *ClipboardService) suppressed(hash string) bool {
 
 // handleChange 在主线程读取剪贴板，随后在后台落库。
 func (s *ClipboardService) handleChange() {
+	if s.paused.Load() {
+		return
+	}
 	settings := s.settings.Get()
 	capture := settings.Clipboard.Capture
 	formats := mygo.Clipboard.Formats()

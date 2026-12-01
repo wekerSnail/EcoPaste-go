@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 
 	"github.com/egoist/mygo"
@@ -13,6 +14,7 @@ import (
 const (
 	appVersion     = "1.1.0"
 	appDisplayName = "EcoPaste Go"
+	projectURL     = "https://github.com/wekerSnail/EcoPaste-go"
 )
 
 // App 持有应用级状态：存储、设置、窗口与系统集成。
@@ -35,6 +37,7 @@ type App struct {
 	onboardingUI  *OnboardingUI
 
 	shortcutError string
+	quitting      bool
 }
 
 // t 取当前界面语言下的文案。
@@ -117,6 +120,9 @@ func (a *App) ensureClipboardWindow() {
 		Content:           ui.View(a.clipUI.view),
 	})
 	win.OnClose(func(e *mygo.CloseEvent) {
+		if a.quitting {
+			return
+		}
 		e.PreventDefault()
 		a.hideClipboard()
 	})
@@ -302,27 +308,95 @@ func (a *App) setupTray() {
 	if !a.settings.Get().General.TrayIcon {
 		return
 	}
-	menu := mygo.NewMenu([]*mygo.MenuItem{
-		{Label: a.t("shortcut.openClipboard"), Accelerator: a.settings.Get().Shortcuts.OpenClipboard, Click: func(*mygo.MenuItem, *mygo.Window) {
-			a.showClipboard()
-		}},
-		{Label: a.t("settings"), Accelerator: a.settings.Get().Shortcuts.OpenPreference, Click: func(*mygo.MenuItem, *mygo.Window) {
-			a.showPreferences()
-		}},
-		mygo.Separator(),
-		{Role: mygo.RoleQuit},
-	})
 	tray, err := mygo.NewTray(mygo.TrayOptions{
 		Icon:           trayPNG,
 		IconIsTemplate: false,
-		ToolTip:        appDisplayName,
-		Menu:           menu,
+		ToolTip:        fmt.Sprintf("%s v%s", appDisplayName, a.version),
+		Menu:           a.buildTrayMenu(),
 	})
 	if err != nil {
 		log.Println("tray:", err)
 		return
 	}
 	a.tray = tray
+	tray.OnClick(func() {
+		a.showClipboard()
+	})
+}
+
+// buildTrayMenu 按当前语言与监听状态构建托盘菜单。
+func (a *App) buildTrayMenu() *mygo.Menu {
+	s := a.settings.Get()
+	openItem := &mygo.MenuItem{
+		Label: a.t("shortcut.openClipboard"),
+		Click: func(*mygo.MenuItem, *mygo.Window) { a.showClipboard() },
+	}
+	if s.Shortcuts.OpenClipboard != "" {
+		openItem.Accelerator = s.Shortcuts.OpenClipboard
+	}
+	prefItem := &mygo.MenuItem{
+		Label: a.t("settings"),
+		Click: func(*mygo.MenuItem, *mygo.Window) { a.showPreferences() },
+	}
+	if s.Shortcuts.OpenPreference != "" {
+		prefItem.Accelerator = s.Shortcuts.OpenPreference
+	}
+
+	pauseLabel := a.t("tray.pause")
+	if a.clip.Paused() {
+		pauseLabel = a.t("tray.resume")
+	}
+
+	return mygo.NewMenu([]*mygo.MenuItem{
+		openItem,
+		prefItem,
+		mygo.Separator(),
+		{Label: pauseLabel, Click: func(*mygo.MenuItem, *mygo.Window) {
+			a.clip.SetPaused(!a.clip.Paused())
+			if a.tray != nil {
+				a.tray.SetMenu(a.buildTrayMenu())
+			}
+		}},
+		{Label: a.t("tray.openSource"), Click: func(*mygo.MenuItem, *mygo.Window) {
+			_ = mygo.Shell.OpenExternal(projectURL)
+		}},
+		{Label: fmt.Sprintf("%s v%s", a.t("tray.version"), a.version), Disabled: true},
+		mygo.Separator(),
+		{Label: a.t("tray.relaunch"), Click: func(*mygo.MenuItem, *mygo.Window) { a.relaunch() }},
+		{Label: a.t("tray.exit"), Click: func(*mygo.MenuItem, *mygo.Window) { a.quit() }},
+	})
+}
+
+// quit 允许窗口关闭并结束应用；托盘退出与重启都走这里。
+func (a *App) quit() {
+	if a.quitting {
+		return
+	}
+	a.quitting = true
+	a.clip.Stop()
+	setWinVHook(false, nil)
+	if a.tray != nil {
+		a.tray.Destroy()
+		a.tray = nil
+	}
+	for _, w := range []*mygo.Window{a.previewWin, a.prefWin, a.onboardingWin, a.clipboardWin} {
+		if w != nil && !w.IsDestroyed() {
+			w.Destroy()
+		}
+	}
+	mygo.App.Quit()
+}
+
+func (a *App) relaunch() {
+	if exe, err := os.Executable(); err == nil {
+		cmd := exec.Command(exe)
+		cmd.Dir = filepath.Dir(exe)
+		if cmd.Start() == nil {
+			a.quit()
+			return
+		}
+	}
+	a.quit()
 }
 
 func (a *App) rebuildTray() {

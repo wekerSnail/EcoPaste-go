@@ -686,7 +686,7 @@ func (u *PreferencesUI) aboutTab(c *ui.Context) {
 		})
 		ui.Row(c).Gap(8).Children(func() {
 			ui.Text(c, u.app.t("pref.about.repo")).FontSize(13).TextColor(t.TextMuted).Width(100)
-			ui.Link(c, "github.com/wekerSnail/EcoPaste-go", "https://github.com/wekerSnail/EcoPaste-go")
+			ui.Link(c, "github.com/wekerSnail/EcoPaste-go", projectURL)
 		})
 	})
 }
