@@ -174,6 +174,16 @@ func TestShortcutRecorder(t *testing.T) {
 		t.Fatalf("recorded shortcut = %q, want Alt+J", got)
 	}
 
+	// 功能键允许不带修饰键，单独绑定 F1。
+	if err := tt.Click("打开剪贴板 快捷键"); err != nil {
+		t.Fatalf("click recorder for F1: %v", err)
+	}
+	tt.Key(0, ui.KeyF1)
+	tt.Frame()
+	if got := settings.Get().Shortcuts.OpenClipboard; got != "F1" {
+		t.Fatalf("recorded function key = %q, want F1", got)
+	}
+
 	if err := tt.Click("打开剪贴板 快捷键"); err != nil {
 		t.Fatalf("click recorder again: %v", err)
 	}

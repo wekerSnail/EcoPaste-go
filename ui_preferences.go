@@ -592,7 +592,11 @@ func (u *PreferencesUI) onInput(ev ui.InputEvent) {
 	if !ok {
 		return
 	}
-	if ev.Mods == 0 && !isFunctionKey(ev.PhysicalKey) {
+	key := ev.PhysicalKey
+	if key == ui.KeyUnknown {
+		key = ev.Key
+	}
+	if ev.Mods == 0 && !isFunctionKey(key) {
 		u.recordMsg = u.app.t("pref.shortcut.needModifier")
 		return
 	}
