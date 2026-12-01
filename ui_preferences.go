@@ -109,6 +109,9 @@ func (u *PreferencesUI) sidebar(c *ui.Context) {
 				u.tab = i
 				u.scrolls[i] = ui.ScrollState{}
 				u.message = ""
+				if i == 4 {
+					u.usage = u.app.store.Usage(u.app.dataDir + "/settings.json")
+				}
 			}
 		}
 

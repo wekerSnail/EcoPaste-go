@@ -341,9 +341,9 @@ func (s *ClipboardService) WriteItem(it *Item, plain bool) error {
 }
 
 var (
-	urlRe   = regexp.MustCompile(`(?i)^(https?|ftp|file)://[^\s]+$|^www\.[^\s]+\.[^\s]+$`)
-	emailRe = regexp.MustCompile(`^[A-Za-z0-9._%+\-\p{Han}]+@[a-zA-Z0-9_-]+(\.[a-zA-Z0-9_-]+)+$`)
-	colorRe = regexp.MustCompile(`(?i)^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$`)
+	urlRe       = regexp.MustCompile(`(?i)^(https?|ftp|file)://[^\s]+$|^www\.[^\s]+\.[^\s]+$`)
+	emailRe     = regexp.MustCompile(`^[A-Za-z0-9._%+\-\p{Han}]+@[a-zA-Z0-9_-]+(\.[a-zA-Z0-9_-]+)+$`)
+	colorRe     = regexp.MustCompile(`(?i)^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$`)
 	funcColorRe = regexp.MustCompile(`(?i)^(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\(.+\)$`)
 )
 

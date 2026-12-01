@@ -17,15 +17,15 @@ import (
 func platformName() string { return "windows" }
 
 var (
-	kernel32            = windows.NewLazySystemDLL("kernel32.dll")
-	user32              = windows.NewLazySystemDLL("user32.dll")
-	procGetUILanguage   = kernel32.NewProc("GetUserDefaultUILanguage")
-	procGetForeground   = user32.NewProc("GetForegroundWindow")
-	procGetWindowPID    = user32.NewProc("GetWindowThreadProcessId")
-	procSendInput       = user32.NewProc("SendInput")
-	procQueryFullPath   = kernel32.NewProc("QueryFullProcessImageNameW")
-	procOpenProcess     = kernel32.NewProc("OpenProcess")
-	procCloseHandle     = kernel32.NewProc("CloseHandle")
+	kernel32          = windows.NewLazySystemDLL("kernel32.dll")
+	user32            = windows.NewLazySystemDLL("user32.dll")
+	procGetUILanguage = kernel32.NewProc("GetUserDefaultUILanguage")
+	procGetForeground = user32.NewProc("GetForegroundWindow")
+	procGetWindowPID  = user32.NewProc("GetWindowThreadProcessId")
+	procSendInput     = user32.NewProc("SendInput")
+	procQueryFullPath = kernel32.NewProc("QueryFullProcessImageNameW")
+	procOpenProcess   = kernel32.NewProc("OpenProcess")
+	procCloseHandle   = kernel32.NewProc("CloseHandle")
 )
 
 func windowsUILanguage() string {
@@ -82,10 +82,10 @@ type input struct {
 }
 
 const (
-	inputKeyboard  = 1
-	keyeventKeyUp  = 0x0002
-	vkControl      = 0x11
-	vkV            = 0x56
+	inputKeyboard = 1
+	keyeventKeyUp = 0x0002
+	vkControl     = 0x11
+	vkV           = 0x56
 )
 
 // sendPasteKeystroke 模拟按下 Ctrl+V（macOS 上为 Command+V）。

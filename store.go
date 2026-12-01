@@ -319,7 +319,7 @@ func (s *Store) ClearItems(deleteFavorites, deletePinned bool) (int, error) {
 	if len(clauses) > 0 {
 		where = " WHERE " + strings.Join(clauses, " AND ")
 	}
-	rows, err := s.db.Query(`SELECT id, kind, content FROM clipboard_items`+where)
+	rows, err := s.db.Query(`SELECT id, kind, content FROM clipboard_items` + where)
 	if err != nil {
 		return 0, err
 	}
@@ -528,10 +528,10 @@ func (s *Store) DeleteGroup(id string) error {
 
 // StorageUsage 统计数据占用。
 type StorageUsage struct {
-	TotalBytes    int64 `json:"totalBytes"`
-	DatabaseBytes int64 `json:"databaseBytes"`
+	TotalBytes     int64 `json:"totalBytes"`
+	DatabaseBytes  int64 `json:"databaseBytes"`
 	ResourcesBytes int64 `json:"resourcesBytes"`
-	SettingsBytes int64 `json:"settingsBytes"`
+	SettingsBytes  int64 `json:"settingsBytes"`
 }
 
 // Usage 计算存储占用。

@@ -20,6 +20,14 @@ var (
 	logoMacBitmap, _ = ui.DecodeBitmap(logoMacPNG)
 )
 
+// appLogo 返回当前平台使用的应用标志。
+func appLogo() *ui.Bitmap {
+	if platformName() == "macos" {
+		return logoMacBitmap
+	}
+	return logoBitmap
+}
+
 func svg(body string) *ui.SVG {
 	return ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">` + body + `</svg>`))
 }

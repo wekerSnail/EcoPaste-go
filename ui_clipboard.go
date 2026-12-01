@@ -18,11 +18,11 @@ const clipboardPageSize = 100
 type ClipboardUI struct {
 	app *App
 
-	query     string
-	rangeSel  string
-	category  string
-	groupID   string
-	groups    []Group
+	query    string
+	rangeSel string
+	category string
+	groupID  string
+	groups   []Group
 
 	items       []Item
 	total       int
@@ -58,9 +58,12 @@ type ClipboardUI struct {
 	images    map[string]*ui.Bitmap
 	appIcons  map[string]*ui.Bitmap
 	fileIcons map[string]*ui.Bitmap
-	iconOrder []string
+	entries   map[string]cachedEntry
+}
 
-	usage StorageUsage
+type cachedEntry struct {
+	entry FileEntry
+	at    time.Time
 }
 
 func newClipboardUI(a *App) *ClipboardUI {
@@ -71,6 +74,7 @@ func newClipboardUI(a *App) *ClipboardUI {
 		images:    map[string]*ui.Bitmap{},
 		appIcons:  map[string]*ui.Bitmap{},
 		fileIcons: map[string]*ui.Bitmap{},
+		entries:   map[string]cachedEntry{},
 	}
 	u.resetList()
 	u.reload()
@@ -186,6 +190,7 @@ func (a *ClipboardUI) handleInsert() {
 	atTop := a.selected <= 1
 	a.reload()
 	if atTop {
+		a.selected = 0
 		a.list.ScrollTo(0, ui.Start)
 	}
 }
@@ -203,7 +208,10 @@ func (a *ClipboardUI) prepareOpen() {
 
 func (a *ClipboardUI) afterShow() {
 	if a.app.settings.Get().Clipboard.Search.DefaultFocus {
-		a.search.Focus()
+		go func() {
+			time.Sleep(80 * time.Millisecond)
+			mygo.RunOnMain(func() { a.search.Focus() })
+		}()
 	}
 	if a.app.settings.Get().Clipboard.Window.ScrollToTopOnOpen {
 		a.list.ScrollTo(0, ui.Start)
@@ -275,7 +283,7 @@ func (a *ClipboardUI) header(c *ui.Context) {
 	t := c.Theme()
 	body := a.search
 	ui.Row(c).Padding(12, 12, 8, 12).Gap(4).AlignItems(ui.Center).DragWindow().Children(func() {
-		ui.Image(c, logoBitmap).Size(20, 20)
+		ui.Image(c, appLogo()).Size(20, 20)
 		ui.Box(c).Grow(1)
 
 		sf := ui.SearchField(c, &a.query).Width(160).Height(24).FontSize(12).
@@ -540,7 +548,7 @@ func (a *ClipboardUI) cardBody(c *ui.Context, it *Item, settings ClipboardSettin
 				ui.Textf(c, "+%d", len(paths)-max).FontSize(12).TextColor(t.TextMuted)
 				break
 			}
-			entry := fileEntryOf(path)
+			entry := a.fileEntry(path)
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 				if bm := a.fileIcon(path); bm != nil {
 					ui.Image(c, bm).Size(18, 18)
@@ -662,6 +670,9 @@ func (a *ClipboardUI) pasteSelected(plain bool) {
 	it := a.selectedItem()
 	if it == nil {
 		return
+	}
+	if a.app.settings.Get().Clipboard.Content.PastePlain {
+		plain = true
 	}
 	a.app.hidePreview()
 	item := *it
@@ -842,17 +853,17 @@ func (a *ClipboardUI) cardMenu(m *ui.Menu, it *Item) {
 	m.Separator()
 	if it.IsFavorite {
 		if m.Item(a.app.t("menu.unstar")).Shortcut(ui.Cmd, ui.KeyD).Chosen() {
-			a.toggleFavorite(it)
+			a.pending = func() { a.toggleFavorite(it) }
 		}
 	} else if m.Item(a.app.t("menu.star")).Shortcut(ui.Cmd, ui.KeyD).Chosen() {
-		a.toggleFavorite(it)
+		a.pending = func() { a.toggleFavorite(it) }
 	}
 	if it.IsPinned {
 		if m.Item(a.app.t("menu.unpin")).Shortcut(ui.Cmd, ui.KeyT).Chosen() {
-			a.togglePinned(it)
+			a.pending = func() { a.togglePinned(it) }
 		}
 	} else if m.Item(a.app.t("menu.pin")).Shortcut(ui.Cmd, ui.KeyT).Chosen() {
-		a.togglePinned(it)
+		a.pending = func() { a.togglePinned(it) }
 	}
 	if m.Item(a.app.t("menu.note")).Shortcut(ui.Cmd, ui.KeyM).Chosen() {
 		a.openNote(it)
@@ -1030,8 +1041,12 @@ func (a *ClipboardUI) handleShortcuts(c *ui.Context) {
 			idx := i
 			if idx < len(a.items) {
 				it := a.items[idx]
+				plain := a.app.settings.Get().Clipboard.Content.PastePlain
 				a.pending = func() {
-					_ = a.app.clip.WriteItem(&it, false)
+					_ = a.app.clip.WriteItem(&it, plain)
+					if a.app.settings.Get().Clipboard.Content.UpdateOnReuse {
+						_ = a.app.store.TouchItem(it.ID)
+					}
 					a.app.hideClipboard()
 					go func() {
 						time.Sleep(90 * time.Millisecond)
@@ -1079,7 +1094,8 @@ func (a *ClipboardUI) togglePreview() {
 	}
 }
 
-func (a *ClipboardUI) cycleCategory(dir int) {	opts := []string{"text", "image", "files"}
+func (a *ClipboardUI) cycleCategory(dir int) {
+	opts := []string{"text", "image", "files"}
 	cur := -1
 	for i, v := range opts {
 		if v == a.category {
@@ -1290,6 +1306,23 @@ func (a *ClipboardUI) typeLabel(it *Item) string {
 		key = string(it.SubKind)
 	}
 	return a.app.t("types." + key)
+}
+
+func (a *ClipboardUI) fileEntry(path string) FileEntry {
+	if c, ok := a.entries[path]; ok && time.Since(c.at) < 2*time.Second {
+		return c.entry
+	}
+	entry := fileEntryOf(path)
+	if len(a.entries) > 256 {
+		for k := range a.entries {
+			delete(a.entries, k)
+			if len(a.entries) <= 200 {
+				break
+			}
+		}
+	}
+	a.entries[path] = cachedEntry{entry: entry, at: time.Now()}
+	return entry
 }
 
 func fileEntryOf(path string) FileEntry {

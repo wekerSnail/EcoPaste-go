@@ -49,8 +49,8 @@ func TestSnapshots(t *testing.T) {
 			SearchText: "https://github.com/EcoPasteHub/EcoPaste", Summary: "https://github.com/EcoPasteHub/EcoPaste",
 			ContentHash: "h3", Platform: "windows", CreatedAt: base.Add(2 * time.Minute), UpdatedAt: base.Add(2 * time.Minute)},
 		{ID: "4", Kind: KindText, Content: "一段较长的普通文本，用来检查多行裁剪与换行效果。EcoPaste 是一个跨平台的剪贴板管理工具，支持文本、图片和文件。",
-			SearchText: "一段较长的普通文本，用来检查多行裁剪与换行效果。EcoPaste 是一个跨平台的剪贴板管理工具，支持文本、图片和文件。",
-			Summary: "一段较长的普通文本，用来检查多行裁剪与换行效果。EcoPaste 是一个跨平台的剪贴板管理工具，支持文本、图片和文件。",
+			SearchText:  "一段较长的普通文本，用来检查多行裁剪与换行效果。EcoPaste 是一个跨平台的剪贴板管理工具，支持文本、图片和文件。",
+			Summary:     "一段较长的普通文本，用来检查多行裁剪与换行效果。EcoPaste 是一个跨平台的剪贴板管理工具，支持文本、图片和文件。",
 			ContentHash: "h4", Platform: "windows", CreatedAt: base.Add(3 * time.Minute), UpdatedAt: base.Add(3 * time.Minute)},
 	}
 	for _, it := range items {
@@ -71,6 +71,10 @@ func TestSnapshots(t *testing.T) {
 	app.previewUI.SetItem(items[2])
 	ptv.Frame()
 	savePNG(t, "snap-preview-link.png", ptv)
+
+	app.onboardingUI = newOnboardingUI(app)
+	ot := ui.NewTester(app.onboardingUI.view, 560, 520)
+	savePNG(t, "snap-onboarding.png", ot)
 
 	// hover 第一张卡片，显示快捷操作。
 	tt.Move(180, 130)
@@ -137,4 +141,54 @@ func TestSnapshots(t *testing.T) {
 	settings.Update(func(s *Settings) { s.Appearance.Language = LangEnUS })
 	et := ui.NewTester(app.clipUI.view, 360, 600)
 	savePNG(t, "snap-clipboard-en.png", et)
+}
+
+func TestGroupAndNote(t *testing.T) {
+	dir := t.TempDir()
+	settings, err := OpenSettings(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	app := &App{version: "test", dataDir: dir, settings: settings, store: store}
+	now := time.Now()
+	if err := store.InsertItem(&Item{ID: "n1", Kind: KindText, Content: "note me", SearchText: "note me",
+		Summary: "note me", ContentHash: "hn1", Platform: "windows", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	app.clipUI = newClipboardUI(app)
+	app.clipUI.reload()
+	tt := ui.NewTester(app.clipUI.view, 360, 600)
+
+	if err := tt.Click("新建分组"); err != nil {
+		t.Fatalf("open group modal: %v", err)
+	}
+	tt.Type("工作")
+	if err := tt.Click("保存"); err != nil {
+		t.Fatalf("save group: %v", err)
+	}
+	groups, err := store.ListGroups()
+	if err != nil || len(groups) != 1 || groups[0].Name != "工作" {
+		t.Fatalf("groups = %+v, err %v", groups, err)
+	}
+
+	app.clipUI.noteItemID = "n1"
+	app.clipUI.noteDraft = "备注内容"
+	app.clipUI.saveNote()
+	it, err := store.GetItem("n1")
+	if err != nil || it.Note != "备注内容" {
+		t.Fatalf("note = %q, err %v", it.Note, err)
+	}
+
+	app.clipUI.reload()
+	app.clipUI.pinned = true
+	tt2 := ui.NewTester(app.clipUI.view, 360, 600)
+	savePNG(t, "snap-clipboard-note.png", tt2)
+	if !tt2.HasText("备注内容") {
+		t.Fatalf("note should show on the card, texts: %v", tt2.Texts())
+	}
 }

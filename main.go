@@ -23,11 +23,13 @@ type App struct {
 	clipUI *ClipboardUI
 	prefUI *PreferencesUI
 
-	clipboardWin *mygo.Window
-	prefWin      *mygo.Window
-	previewWin   *mygo.Window
-	tray         *mygo.Tray
-	previewUI    *PreviewUI
+	clipboardWin  *mygo.Window
+	prefWin       *mygo.Window
+	previewWin    *mygo.Window
+	onboardingWin *mygo.Window
+	tray          *mygo.Tray
+	previewUI     *PreviewUI
+	onboardingUI  *OnboardingUI
 
 	shortcutError string
 }
@@ -90,23 +92,23 @@ func (a *App) ensureClipboardWindow() {
 		return
 	}
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:                  "EcoPaste",
-		Width:                  360,
-		Height:                 600,
-		MinWidth:               360,
-		MinHeight:              600,
-		Hidden:                 true,
-		Frameless:              true,
-		Transparent:            true,
-		AlwaysOnTop:            true,
-		SkipTaskbar:            true,
-		CornerRadius:           10,
-		DisableResize:          true,
-		DisableMaximize:        true,
-		DisableMinimize:        true,
-		DisableFullScreen:      true,
-		DisableShadow:          false,
-		Content:                ui.View(a.clipUI.view),
+		Title:             "EcoPaste",
+		Width:             360,
+		Height:            600,
+		MinWidth:          360,
+		MinHeight:         600,
+		Hidden:            true,
+		Frameless:         true,
+		Transparent:       true,
+		AlwaysOnTop:       true,
+		SkipTaskbar:       true,
+		CornerRadius:      10,
+		DisableResize:     true,
+		DisableMaximize:   true,
+		DisableMinimize:   true,
+		DisableFullScreen: true,
+		DisableShadow:     false,
+		Content:           ui.View(a.clipUI.view),
 	})
 	win.OnClose(func(e *mygo.CloseEvent) {
 		e.PreventDefault()
@@ -345,6 +347,7 @@ func main() {
 	a.clipUI = newClipboardUI(a)
 	a.prefUI = newPreferencesUI(a)
 	a.previewUI = newPreviewUI(a)
+	a.onboardingUI = newOnboardingUI(a)
 	a.clip = NewClipboardService(store, settings)
 
 	mygo.Theme.OnUpdated(func() {
@@ -359,7 +362,11 @@ func main() {
 		a.registerShortcuts()
 		a.store.Cleanup(a.settings.Get())
 		a.clip.Start(a.clipUI.handleInsert)
-		a.showClipboard()
+		if !a.settings.Get().Onboarding.Completed {
+			a.showOnboarding()
+		} else {
+			a.showClipboard()
+		}
 	})
 	// 关掉所有窗口后仍驻留托盘。
 	mygo.App.OnWindowAllClosed(func() {})

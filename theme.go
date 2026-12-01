@@ -7,15 +7,15 @@ import (
 
 // palette 是仿 Ant Design 默认主题的一组颜色。
 type palette struct {
-	dark bool
-	bg   ui.Color
-	border ui.Color
-	text ui.Color
-	muted ui.Color
-	faint ui.Color
-	fill ui.Color
+	dark          bool
+	bg            ui.Color
+	border        ui.Color
+	text          ui.Color
+	muted         ui.Color
+	faint         ui.Color
+	fill          ui.Color
 	fillSecondary ui.Color
-	hover ui.Color
+	hover         ui.Color
 }
 
 func antPalette(dark bool) palette {

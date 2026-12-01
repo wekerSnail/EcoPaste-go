@@ -71,9 +71,9 @@ type ContentSettings struct {
 }
 
 type DisplaySettings struct {
-	TextMaxLines  int `json:"textMaxLines"`
+	TextMaxLines   int `json:"textMaxLines"`
 	ImageMaxHeight int `json:"imageMaxHeight"`
-	FileMaxCount  int `json:"fileMaxCount"`
+	FileMaxCount   int `json:"fileMaxCount"`
 }
 
 type CaptureSettings struct {
@@ -103,12 +103,12 @@ type SearchSettings struct {
 }
 
 type WindowSettings struct {
-	Position           string `json:"position"`
-	ScrollToTopOnOpen  bool   `json:"scrollToTopOnOpen"`
+	Position          string `json:"position"`
+	ScrollToTopOnOpen bool   `json:"scrollToTopOnOpen"`
 }
 
 type PreviewSettings struct {
-	HoverEnabled bool `json:"hoverEnabled"`
+	HoverEnabled bool   `json:"hoverEnabled"`
 	HoverDelayMs string `json:"hoverDelayMs"`
 }
 
@@ -117,18 +117,23 @@ type FeedbackSettings struct {
 }
 
 type ClipboardSettings struct {
-	Capture   CaptureSettings  `json:"capture"`
-	Content   ContentSettings  `json:"content"`
-	Display   DisplaySettings  `json:"display"`
-	History   HistorySettings  `json:"history"`
-	Search    SearchSettings   `json:"search"`
-	Window    WindowSettings   `json:"window"`
-	Preview   PreviewSettings  `json:"preview"`
-	Feedback  FeedbackSettings `json:"feedback"`
+	Capture  CaptureSettings  `json:"capture"`
+	Content  ContentSettings  `json:"content"`
+	Display  DisplaySettings  `json:"display"`
+	History  HistorySettings  `json:"history"`
+	Search   SearchSettings   `json:"search"`
+	Window   WindowSettings   `json:"window"`
+	Preview  PreviewSettings  `json:"preview"`
+	Feedback FeedbackSettings `json:"feedback"`
 }
 
 type UpdateSettings struct {
 	AutoCheck bool `json:"autoCheck"`
+}
+
+type OnboardingSettings struct {
+	Completed bool `json:"completed"`
+	LastStep  int  `json:"lastStep"`
 }
 
 // Settings 是持久化到 settings.json 的全部设置。
@@ -138,6 +143,7 @@ type Settings struct {
 	Shortcuts  ShortcutSettings   `json:"shortcuts"`
 	Clipboard  ClipboardSettings  `json:"clipboard"`
 	Update     UpdateSettings     `json:"update"`
+	Onboarding OnboardingSettings `json:"onboarding"`
 }
 
 // DefaultSettings 返回与 EcoPaste 默认值一致的设置。
