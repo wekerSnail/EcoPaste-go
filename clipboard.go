@@ -87,6 +87,12 @@ func (s *ClipboardService) suppressed(hash string) bool {
 	return s.ignoreHash == "" || s.ignoreHash == hash
 }
 
+// 保存整组原生表示时的上限：单个格式与每条记录的总量。
+const (
+	maxStoredFormatBytes  = 16 << 20
+	maxStoredFormatsTotal = 32 << 20
+)
+
 // handleChange 在主线程读取剪贴板，随后在后台落库。
 func (s *ClipboardService) handleChange() {
 	if s.paused.Load() {
@@ -108,21 +114,55 @@ func (s *ClipboardService) handleChange() {
 		return false
 	}
 
+	hasImage := has(transfer.PNG) || has(transfer.Format("PNG"))
+	hasText := has(transfer.Text)
+	hasHTML := has(transfer.HTML)
+
 	appName, appPath := foregroundApp()
 
+	// 图片存在时面板与预览优先展示图片；Excel/WPS 这类复制还会附带文本族
+	// 表示，下面单独把整组格式存下来，粘贴时仍能还原成表格。
 	var payload *captured
-	switch {
-	case capture.Files && has(transfer.FileList):
+	if capture.Files && has(transfer.FileList) {
 		payload = s.captureFiles(capture)
-	case capture.Image && has(transfer.PNG):
+	}
+	if payload == nil && capture.Image && hasImage {
 		payload = s.captureImage(capture)
-	case capture.HTML && has(transfer.HTML):
+	}
+	if payload == nil && capture.HTML && hasHTML {
 		payload = s.captureHTML(capture)
-	case capture.Text && has(transfer.Text):
+	}
+	if payload == nil && capture.Text && hasText {
 		payload = s.captureText(capture)
 	}
 	if payload == nil || payload.empty() {
 		return
+	}
+	// 文件条目按路径还原，不保存整组格式：其中 Preferred DropEffect 等
+	// 会改变粘贴语义（复制/移动），不应由历史记录决定。
+	switch payload.kind {
+	case KindImage:
+		if capture.Text && hasText {
+			plain := mygo.Clipboard.ReadText()
+			maxText := int64(capture.MaxTextMB) * 1024 * 1024
+			if strings.TrimSpace(plain) != "" && int64(len(plain)) <= maxText {
+				payload.search = plain
+				payload.sensitive = looksSensitive(plain)
+				html := ""
+				if capture.HTML && hasHTML {
+					if h := mygo.Clipboard.ReadHTML(); int64(len(h)) <= maxText {
+						html = h
+					}
+				}
+				payload.formats = s.captureFormats(formats, capture, plain, html, false)
+			}
+		}
+	case KindText:
+		html, plain := "", payload.content
+		if payload.subKind == SubHTML {
+			html, plain = payload.content, payload.search
+		}
+		payload.formats = s.captureFormats(formats, capture, plain, html, true)
 	}
 	if s.suppressed(payload.hash) {
 		return
@@ -147,6 +187,7 @@ type captured struct {
 	height    int
 	sensitive bool
 	image     []byte
+	formats   []StoredFormat
 	hash      string
 	appName   string
 	appPath   string
@@ -195,6 +236,77 @@ func (s *ClipboardService) captureHTML(capture CaptureSettings) *captured {
 		hash:    hashBytes([]byte("html:" + htmlText)),
 	}
 	return c
+}
+
+// captureFormats 读取剪贴板提供的整组原生表示，供粘贴时原样还原。
+// 与 Ditto 的做法一致：保存的格式集比“主类型”更完整，目标应用（如 Excel）
+// 才能按自己的优先级选中表格/富文本表示，而不是只剩位图。
+// wantImage 为 false 时跳过图片格式（图片条目由原图文件负责还原）。
+func (s *ClipboardService) captureFormats(offered []transfer.Format, capture CaptureSettings, plain, html string, wantImage bool) []StoredFormat {
+	var out []StoredFormat
+	seen := map[string]bool{}
+	total := 0
+	add := func(name string, data []byte) bool {
+		if name == "" || seen[name] || len(data) == 0 || len(data) > maxStoredFormatBytes {
+			return false
+		}
+		if total+len(data) > maxStoredFormatsTotal {
+			return false
+		}
+		seen[name] = true
+		total += len(data)
+		out = append(out, StoredFormat{Format: name, Data: data})
+		return true
+	}
+
+	if html != "" {
+		add(string(transfer.HTML), []byte(html))
+	}
+	if plain != "" {
+		add(string(transfer.Text), []byte(plain))
+	}
+
+	for _, f := range offered {
+		switch f {
+		case transfer.Text, transfer.HTML, transfer.FileList:
+			continue
+		case transfer.PNG, transfer.Format("PNG"):
+			if !wantImage || !capture.Image || seen[string(transfer.PNG)] {
+				continue
+			}
+			b, err := mygo.Clipboard.ReadFormat(f)
+			if err != nil || int64(len(b)) > int64(capture.MaxImageMB)*1024*1024 {
+				continue
+			}
+			if _, err := png.DecodeConfig(bytes.NewReader(b)); err != nil {
+				continue
+			}
+			add(string(transfer.PNG), b)
+			continue
+		case transfer.Format("text/rtf"):
+			if !capture.RTF || seen["Rich Text Format"] {
+				continue
+			}
+			if b, err := mygo.Clipboard.ReadFormat(f); err == nil {
+				// mygo 把 Rich Text Format 映射为 text/rtf，写回时必须用
+				// Windows 注册名，否则目标应用读不到 RTF。
+				add("Rich Text Format", b)
+			}
+			continue
+		case transfer.URIList:
+			if !capture.Text && !capture.HTML {
+				continue
+			}
+		default:
+			if !capture.HTML || skipPassthroughFormat(f) {
+				continue
+			}
+		}
+		if b, err := mygo.Clipboard.ReadFormat(f); err == nil {
+			add(string(f), b)
+		}
+	}
+	return out
 }
 
 func (s *ClipboardService) captureImage(capture CaptureSettings) *captured {
@@ -299,7 +411,7 @@ func (s *ClipboardService) ingest(c *captured) {
 	if c.appPath != "" {
 		it.SourceAppID = s.store.EnsureApp(c.appName, c.appPath)
 	}
-	if err := s.store.InsertItem(it); err != nil {
+	if err := s.store.InsertItemWithFormats(it, c.formats); err != nil {
 		return
 	}
 	s.store.Cleanup(s.settings.Get())
@@ -323,6 +435,17 @@ func (s *ClipboardService) WriteItem(it *Item, plain bool) error {
 		if err != nil {
 			return err
 		}
+		if !usePlain {
+			if fmts, err := s.store.ItemFormats(it.ID); err == nil && len(fmts) > 0 {
+				all := make([]StoredFormat, 0, len(fmts)+1)
+				all = append(all, fmts...)
+				all = append(all, StoredFormat{Format: string(transfer.PNG), Data: data})
+				if combined, ok := storedFormatsData(all); ok {
+					s.suppress(it.ContentHash)
+					return mygo.Clipboard.Write(combined)
+				}
+			}
+		}
 		if err := mygo.Clipboard.WriteImage(data); err != nil {
 			return err
 		}
@@ -336,6 +459,14 @@ func (s *ClipboardService) WriteItem(it *Item, plain bool) error {
 		s.suppress(hashBytes([]byte("files:" + it.Content)))
 		return mygo.Clipboard.WriteFiles(paths...)
 	default:
+		if !usePlain {
+			if fmts, err := s.store.ItemFormats(it.ID); err == nil && len(fmts) > 0 {
+				if data, ok := storedFormatsData(fmts); ok {
+					s.suppress(it.ContentHash)
+					return mygo.Clipboard.Write(data)
+				}
+			}
+		}
 		if !usePlain && it.SubKind == SubHTML && it.Content != "" {
 			data := transfer.New(transfer.NewItem(
 				transfer.Bytes(transfer.HTML, []byte(it.Content)),
@@ -350,6 +481,24 @@ func (s *ClipboardService) WriteItem(it *Item, plain bool) error {
 	}
 	s.suppress(it.ContentHash)
 	return nil
+}
+
+// storedFormatsData 把保存的原生表示组合成一次整组写回。
+func storedFormatsData(fmts []StoredFormat) (transfer.Data, bool) {
+	reps := make([]transfer.Representation, 0, len(fmts))
+	seen := map[transfer.Format]bool{}
+	for _, f := range fmts {
+		name := transfer.Format(f.Format)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		reps = append(reps, transfer.Bytes(name, f.Data))
+	}
+	if len(reps) == 0 {
+		return transfer.Data{}, false
+	}
+	return transfer.New(transfer.NewItem(reps...)), true
 }
 
 var (

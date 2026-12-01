@@ -111,6 +111,16 @@ CREATE TABLE IF NOT EXISTS clipboard_items (
 CREATE INDEX IF NOT EXISTS idx_clipboard_items_hash ON clipboard_items (content_hash);
 CREATE INDEX IF NOT EXISTS idx_clipboard_items_updated ON clipboard_items (updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_clipboard_items_kind ON clipboard_items (kind);
+
+CREATE TABLE IF NOT EXISTS clipboard_item_formats (
+	item_id  TEXT NOT NULL REFERENCES clipboard_items(id) ON DELETE CASCADE,
+	position INTEGER NOT NULL,
+	format   TEXT NOT NULL,
+	data     BLOB NOT NULL,
+	PRIMARY KEY (item_id, format)
+);
+
+CREATE INDEX IF NOT EXISTS idx_clipboard_item_formats_item ON clipboard_item_formats (item_id, position);
 `)
 	return err
 }
@@ -125,9 +135,25 @@ func parseTime(v string) time.Time {
 	return t
 }
 
+// StoredFormat 是一次复制里某个剪贴板格式的原始表示。
+type StoredFormat struct {
+	Format string
+	Data   []byte
+}
+
 // InsertItem 写入一条记录。
 func (s *Store) InsertItem(it *Item) error {
-	_, err := s.db.Exec(`
+	return s.InsertItemWithFormats(it, nil)
+}
+
+// InsertItemWithFormats 写入记录及其整组原生表示，作为一次事务提交。
+func (s *Store) InsertItemWithFormats(it *Item, formats []StoredFormat) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`
 INSERT INTO clipboard_items
 (id, kind, sub_kind, group_id, source_app_id, content, content_hash, search_text, summary,
  file_types, size, width, height, use_count, is_favorite, is_pinned, is_sensitive,
@@ -136,8 +162,37 @@ VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		it.ID, it.Kind, nullString(string(it.SubKind)), nullString(it.GroupID), nullString(it.SourceAppID),
 		it.Content, it.ContentHash, it.SearchText, it.Summary, nullString(it.FileTypes),
 		it.Size, it.Width, it.Height, it.UseCount, boolInt(it.IsFavorite), boolInt(it.IsPinned),
-		boolInt(it.IsSensitive), it.Platform, nullString(it.Note), nowText(), nowText())
-	return err
+		boolInt(it.IsSensitive), it.Platform, nullString(it.Note), nowText(), nowText()); err != nil {
+		return err
+	}
+	for i, f := range formats {
+		if f.Format == "" {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT INTO clipboard_item_formats (item_id, position, format, data) VALUES (?,?,?,?)`,
+			it.ID, i, f.Format, f.Data); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ItemFormats 按采集顺序返回记录保存的原生表示。
+func (s *Store) ItemFormats(id string) ([]StoredFormat, error) {
+	rows, err := s.db.Query(`SELECT format, data FROM clipboard_item_formats WHERE item_id = ? ORDER BY position`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []StoredFormat
+	for rows.Next() {
+		var f StoredFormat
+		if err := rows.Scan(&f.Format, &f.Data); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
 }
 
 // TouchItem 更新使用次数与更新时间（重复复制时）。

@@ -15,11 +15,23 @@ import (
 	"unsafe"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/transfer"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
 func platformName() string { return "windows" }
+
+// skipPassthroughFormat 过滤无法经 HGLOBAL 安全往返的 OLE 格式，以及会改变
+// 粘贴语义的文件元数据（复制/移动）。
+func skipPassthroughFormat(f transfer.Format) bool {
+	switch string(f) {
+	case "Embed Source", "Object Descriptor", "Link Source", "Link Source Descriptor",
+		"OwnerLink", "Ole Private Data", "OLE Private Data", "Preferred DropEffect":
+		return true
+	}
+	return false
+}
 
 var (
 	kernel32          = windows.NewLazySystemDLL("kernel32.dll")

@@ -11,7 +11,11 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/transfer"
 )
+
+// skipPassthroughFormat 在非 Windows 平台不过滤原生表示。
+func skipPassthroughFormat(transfer.Format) bool { return false }
 
 func platformName() string {
 	if runtime.GOOS == "darwin" {
