@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	appVersion     = "1.1.1"
+	appVersion     = "1.2.0"
 	appDisplayName = "EcoPaste Go"
 	projectURL     = "https://github.com/wekerSnail/EcoPaste-go"
 )
