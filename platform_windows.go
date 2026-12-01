@@ -104,7 +104,7 @@ func sendPasteKeystroke() {
 }
 
 const autoRunKey = `Software\Microsoft\Windows\CurrentVersion\Run`
-const autoRunValue = "EcoPaste"
+const autoRunValue = "EcoPaste Go"
 
 // setAutoStart 写入/删除开机启动注册表项。
 func setAutoStart(enabled bool) error {

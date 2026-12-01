@@ -10,7 +10,10 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-const appVersion = "1.1.0"
+const (
+	appVersion     = "1.1.0"
+	appDisplayName = "EcoPaste Go"
+)
 
 // App 持有应用级状态：存储、设置、窗口与系统集成。
 type App struct {
@@ -92,7 +95,7 @@ func (a *App) ensureClipboardWindow() {
 		return
 	}
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:             "EcoPaste",
+		Title:             appDisplayName,
 		Width:             360,
 		Height:            600,
 		MinWidth:          360,
@@ -170,7 +173,7 @@ func (a *App) ensurePreviewWindow() {
 		return
 	}
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:             "EcoPaste Preview",
+		Title:             appDisplayName + " Preview",
 		Width:             420,
 		Height:            480,
 		Hidden:            true,
@@ -289,7 +292,7 @@ func (a *App) setupTray() {
 	tray, err := mygo.NewTray(mygo.TrayOptions{
 		Icon:           trayPNG,
 		IconIsTemplate: false,
-		ToolTip:        "EcoPaste",
+		ToolTip:        appDisplayName,
 		Menu:           menu,
 	})
 	if err != nil {
@@ -311,7 +314,7 @@ func (a *App) rebuildTray() {
 
 func main() {
 	hideConsoleWindow()
-	mygo.App.SetName("EcoPaste")
+	mygo.App.SetName(appDisplayName)
 
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
@@ -327,10 +330,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	dataDir = filepath.Join(dataDir, "EcoPaste")
+	dataDir = filepath.Join(dataDir, "EcoPasteGo")
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		// 受限环境（例如沙箱）无法写标准目录时，退回临时目录保证应用可运行。
-		dataDir = filepath.Join(os.TempDir(), "EcoPasteData")
+		dataDir = filepath.Join(os.TempDir(), "EcoPasteGoData")
 	}
 	settings, err := OpenSettings(dataDir)
 	if err != nil {

@@ -65,7 +65,7 @@ func (u *PreferencesUI) sidebar(c *ui.Context) {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(0, 0, 16, 0).Children(func() {
 			ui.Image(c, logoBitmap).Size(32, 32)
 			ui.Column(c).Gap(1).Children(func() {
-				ui.Text(c, "EcoPaste").FontSize(15).Bold()
+				ui.Text(c, appDisplayName).FontSize(15).Bold()
 				ui.Textf(c, "v%s", u.app.version).FontSize(11).TextColor(t.TextMuted)
 			})
 		})
@@ -554,7 +554,7 @@ func (u *PreferencesUI) aboutTab(c *ui.Context) {
 		})
 		ui.Row(c).Gap(8).Children(func() {
 			ui.Text(c, u.app.t("pref.about.repo")).FontSize(13).TextColor(t.TextMuted).Width(100)
-			ui.Link(c, "github.com/EcoPasteHub/EcoPaste", "https://github.com/EcoPasteHub/EcoPaste")
+			ui.Link(c, "github.com/wekerSnail/EcoPaste-go", "https://github.com/wekerSnail/EcoPaste-go")
 		})
 	})
 }

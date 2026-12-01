@@ -50,7 +50,7 @@ func (o *OnboardingUI) view(c *ui.Context) {
 			}
 		})
 
-		ui.Textf(c, "EcoPaste v%s", o.app.version).FontSize(11).TextColor(t.TextMuted)
+		ui.Textf(c, "%s v%s", appDisplayName, o.app.version).FontSize(11).TextColor(t.TextMuted)
 	})
 	_ = s
 }
@@ -79,7 +79,7 @@ func (o *OnboardingUI) finish() {
 func (a *App) showOnboarding() {
 	if a.onboardingWin == nil || a.onboardingWin.IsDestroyed() {
 		a.onboardingWin = mygo.NewWindow(mygo.WindowOptions{
-			Title:     "EcoPaste",
+			Title:     appDisplayName,
 			Width:     560,
 			Height:    520,
 			MinWidth:  560,

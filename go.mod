@@ -1,4 +1,4 @@
-module ecopaste
+module github.com/wekerSnail/EcoPaste-go
 
 go 1.27.4
 
