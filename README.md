@@ -55,6 +55,15 @@ go tool mygo build
 - 界面设计、图标资产与功能定义来自 EcoPaste，遵循 Apache-2.0 协议
 - 尚未实现：自动更新、备份导入、拖拽拖出、复制提示音、悬停自动预览
 
+## 致谢
+
+首先要感谢 [EcoPaste](https://github.com/EcoPasteHub/EcoPaste) 的作者与社区。本项目的产品设计、
+界面布局、图标资产和多数交互细节都来自这个优秀的开源项目；这里只是把 Tauri + WebView 的
+实现换成 Go 与 MyGo 原生 UI，功能定义仍以 EcoPaste 为准。没有 EcoPaste，就没有 EcoPaste Go。
+
+也感谢 [MyGo](https://github.com/egoist/mygo) 提供的原生 UI 框架，以及
+[modernc.org/sqlite](https://modernc.org/sqlite) 提供的纯 Go SQLite 驱动。
+
 ## 许可
 
 [Apache-2.0](./LICENSE)
