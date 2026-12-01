@@ -58,16 +58,16 @@ func (p *PreviewUI) view(c *ui.Context) {
 			return
 		}
 
-		switch it.Kind {
-		case KindImage:
+		switch {
+		case p.bitmap != nil:
 			ui.Column(c).Grow(1).Padding(12).Children(func() {
-				if p.bitmap != nil {
-					ui.Image(c, p.bitmap).FillWidth().MaxHeight(400).Fit(ui.Contain)
-				} else {
-					ui.Text(c, p.app.t("preview.missing")).FontSize(12).TextColor(t.TextMuted)
-				}
+				ui.Image(c, p.bitmap).FillWidth().MaxHeight(400).Fit(ui.Contain)
 			})
-		case KindFiles:
+		case it.Kind == KindImage:
+			ui.Column(c).Grow(1).Padding(12).Children(func() {
+				ui.Text(c, p.app.t("preview.missing")).FontSize(12).TextColor(t.TextMuted)
+			})
+		case it.Kind == KindFiles:
 			ui.Scroll(c).TrackScroll(&p.scroll).Grow(1).Padding(12).Children(func() {
 				ui.Column(c).Gap(6).Children(func() {
 					paths := it.ParseFiles()

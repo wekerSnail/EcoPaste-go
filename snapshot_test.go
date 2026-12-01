@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"image"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -255,6 +257,45 @@ func TestSearchFocusRequest(t *testing.T) {
 	tt.Frame()
 	if app.clipUI.query != "hello" {
 		t.Fatalf("query = %q, want text typed into the focused search field", app.clipUI.query)
+	}
+}
+
+func TestPreviewShowsImageFile(t *testing.T) {
+	dir := t.TempDir()
+	settings, err := OpenSettings(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := &App{version: "test", dataDir: dir, settings: settings}
+
+	imgPath := filepath.Join(dir, "shot.png")
+	f, err := os.Create(imgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, image.NewRGBA(image.Rect(0, 0, 4, 4))); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	app.previewUI = newPreviewUI(app)
+	raw, err := json.Marshal([]string{imgPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	it := &Item{ID: "f1", Kind: KindFiles, Content: string(raw), SearchText: imgPath, Summary: imgPath,
+		Platform: "windows", CreatedAt: now, UpdatedAt: now}
+	app.previewUI.SetItem(it)
+	if app.previewUI.bitmap == nil {
+		t.Fatal("image file was not decoded for the preview")
+	}
+
+	tt := ui.NewTester(app.previewUI.view, 420, 480)
+	if tt.HasText("shot.png") {
+		t.Fatalf("preview shows the file name instead of the image: %v", tt.Texts())
 	}
 }
 

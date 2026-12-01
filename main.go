@@ -319,6 +319,7 @@ func (a *App) hidePreview() {
 	if a.previewWin == nil || a.previewWin.IsDestroyed() || !a.previewWin.IsVisible() {
 		return
 	}
+	a.previewUI.SetItem(nil)
 	a.previewWin.Hide()
 }
 
