@@ -322,6 +322,193 @@ func (s *Store) GetItem(id string) (*Item, error) {
 	return &it, nil
 }
 
+// AllItems 返回全部记录，用于数据备份。
+func (s *Store) AllItems() ([]Item, error) {
+	rows, err := s.db.Query(`SELECT i.id, i.kind, COALESCE(i.sub_kind,''), COALESCE(i.group_id,''), COALESCE(i.source_app_id,''),
+		i.content, i.content_hash, COALESCE(i.search_text,''), COALESCE(i.summary,''), COALESCE(i.file_types,''),
+		COALESCE(i.size,0), COALESCE(i.width,0), COALESCE(i.height,0), i.use_count,
+		i.is_favorite, i.is_pinned, i.is_sensitive, i.platform, COALESCE(i.note,''),
+		i.created_at, i.updated_at
+		FROM clipboard_items i ORDER BY i.created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Item
+	for rows.Next() {
+		var it Item
+		var fav, pin, sensitive int
+		var created, updated string
+		if err := rows.Scan(&it.ID, &it.Kind, &it.SubKind, &it.GroupID, &it.SourceAppID,
+			&it.Content, &it.ContentHash, &it.SearchText, &it.Summary, &it.FileTypes,
+			&it.Size, &it.Width, &it.Height, &it.UseCount, &fav, &pin, &sensitive,
+			&it.Platform, &it.Note, &created, &updated); err != nil {
+			return nil, err
+		}
+		it.IsFavorite = fav != 0
+		it.IsPinned = pin != 0
+		it.IsSensitive = sensitive != 0
+		it.CreatedAt = parseTime(created)
+		it.UpdatedAt = parseTime(updated)
+		if it.Kind == KindImage {
+			it.ImageFile = filepath.Join(s.ImagesDir(), it.Content)
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// ListApps 返回全部来源应用，用于数据备份。
+func (s *Store) ListApps() ([]AppInfo, error) {
+	rows, err := s.db.Query(`SELECT id, name, path, created_at, updated_at FROM clipboard_apps ORDER BY created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AppInfo
+	for rows.Next() {
+		var a AppInfo
+		var created, updated string
+		if err := rows.Scan(&a.ID, &a.Name, &a.Path, &created, &updated); err != nil {
+			return nil, err
+		}
+		a.CreatedAt = parseTime(created)
+		a.UpdatedAt = parseTime(updated)
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func backupTimeText(t time.Time) string {
+	if t.IsZero() {
+		return nowText()
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+// UpsertGroup 以备份中的原始 ID 写入分组；已存在时保留现有数据。
+func (s *Store) UpsertGroup(g Group) (bool, error) {
+	if g.ID == "" {
+		return false, nil
+	}
+	res, err := s.db.Exec(`INSERT INTO clipboard_groups (id, name, icon, is_hidden, sort_order, created_at, updated_at)
+		VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
+		g.ID, g.Name, g.Icon, boolInt(g.IsHidden), g.SortOrder,
+		backupTimeText(g.CreatedAt), backupTimeText(g.UpdatedAt))
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// UpsertApp 以备份中的原始 ID 写入来源应用；已存在时保留现有数据。
+func (s *Store) UpsertApp(a AppInfo) (bool, error) {
+	if a.ID == "" {
+		return false, nil
+	}
+	res, err := s.db.Exec(`INSERT INTO clipboard_apps (id, name, path, platform, created_at, updated_at)
+		VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
+		a.ID, a.Name, a.Path, platformName(), backupTimeText(a.CreatedAt), backupTimeText(a.UpdatedAt))
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// ImportItem 还原一条备份记录；内容哈希已存在时跳过，ID 冲突时换用新 ID。
+// 返回值表示是否真的写入了记录。
+func (s *Store) ImportItem(it *Item, formats []StoredFormat) (bool, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+
+	var dup int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM clipboard_items WHERE content_hash = ?`, it.ContentHash).Scan(&dup); err != nil {
+		return false, err
+	}
+	if dup > 0 {
+		return false, nil
+	}
+
+	// 备份可能来自另一份数据，外键指向的分组或应用不一定存在。
+	if it.GroupID != "" {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM clipboard_groups WHERE id = ?`, it.GroupID).Scan(&n); err != nil {
+			return false, err
+		}
+		if n == 0 {
+			it.GroupID = ""
+		}
+	}
+	if it.SourceAppID != "" {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM clipboard_apps WHERE id = ?`, it.SourceAppID).Scan(&n); err != nil {
+			return false, err
+		}
+		if n == 0 {
+			it.SourceAppID = ""
+		}
+	}
+
+	id := it.ID
+	if id == "" {
+		id = newID()
+	} else {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM clipboard_items WHERE id = ?`, id).Scan(&n); err != nil {
+			return false, err
+		}
+		if n > 0 {
+			id = newID()
+		}
+	}
+	created, updated := it.CreatedAt, it.UpdatedAt
+	if created.IsZero() {
+		created = time.Now()
+	}
+	if updated.IsZero() {
+		updated = created
+	}
+	useCount := it.UseCount
+	if useCount <= 0 {
+		useCount = 1
+	}
+	if it.Platform == "" {
+		it.Platform = platformName()
+	}
+	if _, err := tx.Exec(`
+INSERT INTO clipboard_items
+(id, kind, sub_kind, group_id, source_app_id, content, content_hash, search_text, summary,
+ file_types, size, width, height, use_count, is_favorite, is_pinned, is_sensitive,
+ platform, note, created_at, updated_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		id, it.Kind, nullString(string(it.SubKind)), nullString(it.GroupID), nullString(it.SourceAppID),
+		it.Content, it.ContentHash, it.SearchText, it.Summary, nullString(it.FileTypes),
+		it.Size, it.Width, it.Height, useCount, boolInt(it.IsFavorite), boolInt(it.IsPinned),
+		boolInt(it.IsSensitive), it.Platform, nullString(it.Note),
+		backupTimeText(created), backupTimeText(updated)); err != nil {
+		return false, err
+	}
+	for i, f := range formats {
+		if f.Format == "" {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT INTO clipboard_item_formats (item_id, position, format, data) VALUES (?,?,?,?)`,
+			id, i, f.Format, f.Data); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	it.ID = id
+	return true, nil
+}
+
 // SetFavorite 设置收藏状态并返回新状态。
 func (s *Store) SetFavorite(id string, favorite bool) (bool, error) {
 	_, err := s.db.Exec(`UPDATE clipboard_items SET is_favorite = ?, updated_at = ? WHERE id = ?`, boolInt(favorite), nowText(), id)

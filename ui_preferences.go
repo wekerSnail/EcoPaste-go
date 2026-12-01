@@ -21,6 +21,8 @@ type PreferencesUI struct {
 
 	usage StorageUsage
 
+	backupBusy bool
+
 	message    string
 	messageBad bool
 	messageAt  time.Time
@@ -695,6 +697,112 @@ func (u *PreferencesUI) storageTab(c *ui.Context) {
 			u.messageAt = time.Now().Add(3 * time.Second)
 		}
 	})
+
+	sectionTitle(c, u.app.t("pref.storage.backup"))
+	settingRow(c, u.app.t("pref.storage.export"), u.app.t("pref.storage.export.desc"), func() {
+		if ui.Button(c, u.app.t("pref.storage.export.action")).Clicked() {
+			u.exportBackup()
+		}
+	})
+	settingRow(c, u.app.t("pref.storage.import"), u.app.t("pref.storage.import.desc"), func() {
+		if ui.Button(c, u.app.t("pref.storage.import.action")).Clicked() {
+			u.importBackup()
+		}
+	})
+	if u.backupBusy {
+		ui.Text(c, u.app.t("pref.storage.busy")).FontSize(12).TextColor(t.TextMuted).Padding(12, 0, 0, 0)
+	}
+}
+
+// setMessage 在设置页底部显示一条提示，供主线程调用。
+func (u *PreferencesUI) setMessage(text string, bad bool) {
+	u.message = text
+	u.messageBad = bad
+	u.messageAt = time.Now().Add(4 * time.Second)
+}
+
+// finishBackup 结束导出/导入流程并重绘窗口，供主线程调用。
+func (u *PreferencesUI) finishBackup(msg string, bad bool) {
+	u.backupBusy = false
+	if msg != "" {
+		u.setMessage(msg, bad)
+	}
+	if u.app.prefWin != nil && !u.app.prefWin.IsDestroyed() {
+		u.app.prefWin.Invalidate()
+	}
+}
+
+func (u *PreferencesUI) exportBackup() {
+	if u.backupBusy {
+		return
+	}
+	u.backupBusy = true
+	go func() {
+		path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+			Parent:      u.app.prefWin,
+			Title:       u.app.t("pref.storage.export"),
+			DefaultPath: backupDefaultPath(),
+			Filters:     []mygo.FileFilter{{Name: "EcoPaste Backup", Extensions: []string{"zip"}}},
+		})
+		if err != nil || path == "" {
+			mygo.RunOnMain(func() { u.finishBackup("", false) })
+			return
+		}
+		stats, err := u.app.ExportBackup(path)
+		if err != nil {
+			msg := u.app.t("pref.storage.export.failed")
+			mygo.Dialog.Error(u.app.t("pref.storage.export"), msg+"\n"+err.Error())
+			mygo.RunOnMain(func() { u.finishBackup(msg, true) })
+			return
+		}
+		msg := fmt.Sprintf(u.app.t("pref.storage.export.done"), stats.Items, float64(stats.Bytes)/1024/1024)
+		mygo.RunOnMain(func() { u.finishBackup(msg, false) })
+	}()
+}
+
+func (u *PreferencesUI) importBackup() {
+	if u.backupBusy {
+		return
+	}
+	u.backupBusy = true
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:  u.app.prefWin,
+			Title:   u.app.t("pref.storage.import"),
+			Filters: []mygo.FileFilter{{Name: "EcoPaste Backup", Extensions: []string{"zip"}}},
+		})
+		if err != nil || len(paths) == 0 {
+			mygo.RunOnMain(func() { u.finishBackup("", false) })
+			return
+		}
+		confirm, err := mygo.Dialog.Message(mygo.MessageOptions{
+			Parent:        u.app.prefWin,
+			Type:          mygo.MessageQuestion,
+			Title:         u.app.t("pref.storage.import"),
+			Message:       u.app.t("pref.storage.import.confirm"),
+			Buttons:       []string{u.app.t("pref.storage.import.confirm.ok"), u.app.t("pref.storage.cancel")},
+			DefaultButton: 0,
+			CancelButton:  1,
+		})
+		if err != nil || confirm.Button != 0 {
+			mygo.RunOnMain(func() { u.finishBackup("", false) })
+			return
+		}
+		stats, err := u.app.ImportBackup(paths[0])
+		if err != nil {
+			msg := u.app.t("pref.storage.import.failed")
+			mygo.Dialog.Error(u.app.t("pref.storage.import"), err.Error())
+			mygo.RunOnMain(func() { u.finishBackup(msg, true) })
+			return
+		}
+		msg := fmt.Sprintf(u.app.t("pref.storage.import.done"), stats.Items, stats.Skipped)
+		mygo.RunOnMain(func() {
+			u.usage = u.app.store.Usage(u.app.dataDir + "/settings.json")
+			u.app.clipUI.reload()
+			u.app.invalidateAll()
+			u.finishBackup(msg, false)
+		})
+	}()
 }
 
 func (u *PreferencesUI) aboutTab(c *ui.Context) {
