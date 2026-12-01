@@ -1,7 +1,7 @@
 {
   "name": "EcoPaste Go",
   "identifier": "com.wekersnail.ecopastego",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "out": "build",
   "ios": { "minimumSystemVersion": "17.0" },
   "android": { "minSdk": 26 }
