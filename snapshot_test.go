@@ -143,6 +143,50 @@ func TestSnapshots(t *testing.T) {
 	savePNG(t, "snap-clipboard-en.png", et)
 }
 
+func TestShortcutRecorder(t *testing.T) {
+	dir := t.TempDir()
+	settings, err := OpenSettings(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	app := &App{version: "test", dataDir: dir, settings: settings, store: store}
+	app.prefUI = newPreferencesUI(app)
+	tt := ui.NewTester(app.prefUI.view, 960, 600)
+
+	if err := tt.Click("快捷键"); err != nil {
+		t.Fatalf("open shortcuts tab: %v", err)
+	}
+	if err := tt.Click("打开剪贴板 快捷键"); err != nil {
+		t.Fatalf("click recorder: %v", err)
+	}
+	if app.prefUI.recording != 1 {
+		savePNG(t, "snap-recorder-click.png", tt)
+		t.Fatalf("recording did not start, tab=%d texts=%v", app.prefUI.tab, tt.Texts())
+	}
+	tt.Key(ui.Alt, ui.KeyJ)
+	tt.Frame()
+	if got := settings.Get().Shortcuts.OpenClipboard; got != "Alt+J" {
+		t.Fatalf("recorded shortcut = %q, want Alt+J", got)
+	}
+
+	if err := tt.Click("打开剪贴板 快捷键"); err != nil {
+		t.Fatalf("click recorder again: %v", err)
+	}
+	tt.Key(0, ui.KeyBackspace)
+	tt.Frame()
+	if got := settings.Get().Shortcuts.OpenClipboard; got != "" {
+		t.Fatalf("cleared shortcut = %q, want empty", got)
+	}
+	if !tt.HasText("未绑定") {
+		t.Fatalf("unbound placeholder missing, texts: %v", tt.Texts())
+	}
+}
+
 func TestGroupAndNote(t *testing.T) {
 	dir := t.TempDir()
 	settings, err := OpenSettings(dir)

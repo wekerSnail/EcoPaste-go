@@ -59,6 +59,10 @@ func onboardingShortcutRow(c *ui.Context, label, shortcut string) {
 	t := c.Theme()
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 		ui.Text(c, label).FontSize(12).TextColor(t.TextMuted).Grow(1)
+		if strings.TrimSpace(shortcut) == "" {
+			ui.Text(c, "—").FontSize(12).TextColor(t.TextMuted)
+			return
+		}
 		for _, part := range strings.Split(shortcut, "+") {
 			keyBadge(c, strings.TrimSpace(part))
 		}

@@ -3,13 +3,18 @@
 package main
 
 import (
+	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
 
+	"github.com/egoist/mygo"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -144,3 +149,180 @@ func hideConsoleWindow() {
 }
 
 var _ = syscall.Handle(0)
+
+// ---------------------------------------------------------------- Win+V 接管
+
+const (
+	whKeyboardLL  = 13
+	wmKeyDown     = 0x0100
+	wmKeyUp       = 0x0101
+	wmSysKeyDown  = 0x0104
+	wmSysKeyUp    = 0x0105
+	wmQuit        = 0x0012
+	llkhfInjected = 0x10
+	vkLWin        = 0x5B
+	vkRWin        = 0x5C
+	vkDummy       = 0xE8 // 未分配虚拟键，用于打断“Win 单击”语义
+)
+
+type kbdLLHookStruct struct {
+	vkCode      uint32
+	scanCode    uint32
+	flags       uint32
+	time        uint32
+	dwExtraInfo uintptr
+}
+
+var (
+	procSetWindowsHookEx    = user32.NewProc("SetWindowsHookExW")
+	procCallNextHookEx      = user32.NewProc("CallNextHookEx")
+	procUnhookWindowsHookEx = user32.NewProc("UnhookWindowsHookEx")
+	procGetMessageW         = user32.NewProc("GetMessageW")
+	procPostThreadMessageW  = user32.NewProc("PostThreadMessageW")
+	procGetAsyncKeyState    = user32.NewProc("GetAsyncKeyState")
+	procGetCurrentThreadID  = kernel32.NewProc("GetCurrentThreadId")
+
+	winVEnabled  atomic.Bool
+	winVConsumed atomic.Bool
+
+	winVHookMu     sync.Mutex
+	winVThreadID   uint32
+	winVToggleMu   sync.RWMutex
+	winVToggleFunc func()
+	winVCallback   = syscall.NewCallback(winVHookProc)
+)
+
+// setWinVHook 按设置启停 Win+V 接管；仅 Windows。
+func setWinVHook(enabled bool, toggle func()) {
+	winVToggleMu.Lock()
+	winVToggleFunc = toggle
+	winVToggleMu.Unlock()
+
+	winVEnabled.Store(enabled)
+	if !enabled {
+		winVHookMu.Lock()
+		tid := winVThreadID
+		winVHookMu.Unlock()
+		if tid != 0 {
+			procPostThreadMessageW.Call(uintptr(tid), wmQuit, 0, 0)
+		}
+		return
+	}
+
+	winVHookMu.Lock()
+	exists := winVThreadID != 0
+	winVHookMu.Unlock()
+	if !exists {
+		go runWinVHookLoop()
+	}
+}
+
+func runWinVHookLoop() {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	hmod := uintptr(0)
+	hook, _, err := procSetWindowsHookEx.Call(whKeyboardLL, winVCallback, hmod, 0)
+	if hook == 0 {
+		log.Println("win+v hook: SetWindowsHookExW failed:", err)
+		return
+	}
+	tid, _, _ := procGetCurrentThreadID.Call()
+
+	winVHookMu.Lock()
+	winVThreadID = uint32(tid)
+	winVHookMu.Unlock()
+
+	var msg [64]byte
+	for {
+		r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&msg[0])), 0, 0, 0)
+		if int32(r) <= 0 {
+			break
+		}
+	}
+	procUnhookWindowsHookEx.Call(hook)
+
+	winVHookMu.Lock()
+	winVThreadID = 0
+	winVHookMu.Unlock()
+	winVConsumed.Store(false)
+
+	// 关闭与开启几乎同时发生时，保证最终状态仍是开启。
+	if winVEnabled.Load() {
+		setWinVHook(true, currentWinVToggle())
+	}
+}
+
+func currentWinVToggle() func() {
+	winVToggleMu.RLock()
+	defer winVToggleMu.RUnlock()
+	return winVToggleFunc
+}
+
+func winVHookProc(code int32, wparam, lparam uintptr) uintptr {
+	if code < 0 || !winVEnabled.Load() {
+		return callNextHook(code, wparam, lparam)
+	}
+	if lparam == 0 {
+		return callNextHook(code, wparam, lparam)
+	}
+	kbd := (*kbdLLHookStruct)(pointerFromUintptr(lparam))
+	if kbd.flags&llkhfInjected != 0 || kbd.vkCode != vkV {
+		return callNextHook(code, wparam, lparam)
+	}
+
+	msg := uint32(wparam)
+	switch msg {
+	case wmKeyDown, wmSysKeyDown:
+		if !winKeyDown() {
+			return callNextHook(code, wparam, lparam)
+		}
+		// 按住 V 会持续重复 keydown，只在首次触发窗口切换。
+		if winVConsumed.Swap(true) {
+			return 1
+		}
+		suppressStartMenu()
+		if fn := currentWinVToggle(); fn != nil {
+			go func() {
+				mygo.RunOnMain(fn)
+			}()
+		}
+		return 1
+	case wmKeyUp, wmSysKeyUp:
+		if winVConsumed.Swap(false) {
+			return 1
+		}
+	}
+	return callNextHook(code, wparam, lparam)
+}
+
+func callNextHook(code int32, wparam, lparam uintptr) uintptr {
+	r, _, _ := procCallNextHookEx.Call(0, uintptr(code), wparam, lparam)
+	return r
+}
+
+// pointerFromUintptr 还原系统回调参数里的指针；用中转变量避免 vet 的
+// uintptr→unsafe.Pointer 直接转换告警。
+func pointerFromUintptr(v uintptr) unsafe.Pointer {
+	var p unsafe.Pointer
+	*(*uintptr)(unsafe.Pointer(&p)) = v
+	return p
+}
+
+func winKeyDown() bool {
+	l, _, _ := procGetAsyncKeyState.Call(vkLWin)
+	if uint16(l)&0x8000 != 0 {
+		return true
+	}
+	r, _, _ := procGetAsyncKeyState.Call(vkRWin)
+	return uint16(r)&0x8000 != 0
+}
+
+// suppressStartMenu 注入一次占位键，避免系统在 Win 抬起时弹出开始菜单。
+func suppressStartMenu() {
+	inputs := []input{
+		{typ: inputKeyboard, ki: keybdInput{wVk: vkDummy}},
+		{typ: inputKeyboard, ki: keybdInput{wVk: vkDummy, dwFlags: keyeventKeyUp}},
+	}
+	procSendInput.Call(uintptr(len(inputs)), uintptr(unsafe.Pointer(&inputs[0])), unsafe.Sizeof(inputs[0]))
+}

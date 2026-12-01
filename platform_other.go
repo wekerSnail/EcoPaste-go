@@ -77,6 +77,9 @@ func isAutoStart() bool {
 	return err == nil
 }
 
+// setWinVHook 在非 Windows 平台不接管 Win+V。
+func setWinVHook(enabled bool, toggle func()) {}
+
 func hideConsoleWindow() {}
 
 var _ = time.Second

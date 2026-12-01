@@ -308,12 +308,7 @@ func (s *SettingsStore) normalize() {
 	if s.data.Appearance.Language != LangZhCN && s.data.Appearance.Language != LangEnUS {
 		s.data.Appearance.Language = d.Appearance.Language
 	}
-	if s.data.Shortcuts.OpenClipboard == "" {
-		s.data.Shortcuts.OpenClipboard = d.Shortcuts.OpenClipboard
-	}
-	if s.data.Shortcuts.OpenPreference == "" {
-		s.data.Shortcuts.OpenPreference = d.Shortcuts.OpenPreference
-	}
+	// 快捷键允许为空：空字符串表示用户主动解除了该绑定。
 	if s.data.Clipboard.Display.TextMaxLines < 1 {
 		s.data.Clipboard.Display.TextMaxLines = 3
 	}

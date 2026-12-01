@@ -67,6 +67,9 @@ func (a *App) afterSettingsChange(old, next Settings) {
 	}
 	if old.Shortcuts != next.Shortcuts {
 		a.registerShortcuts()
+		if old.Shortcuts.WinV != next.Shortcuts.WinV {
+			a.syncWinV()
+		}
 	}
 	if old.General.AutoStart != next.General.AutoStart {
 		if err := setAutoStart(next.General.AutoStart); err != nil {
@@ -246,6 +249,12 @@ func (a *App) showPreferences() {
 			MinHeight: 520,
 			Content:   ui.View(a.prefUI.view),
 		})
+		a.prefWin.OnBlur(func() {
+			a.prefUI.cancelRecording()
+		})
+		a.prefWin.OnClose(func(e *mygo.CloseEvent) {
+			a.prefUI.cancelRecording()
+		})
 	}
 	a.prefWin.Show()
 	a.prefWin.Focus()
@@ -254,25 +263,39 @@ func (a *App) showPreferences() {
 // ---------------------------------------------------------------- 系统集成
 
 func (a *App) registerShortcuts() {
+	if !mygo.App.IsReady() {
+		return
+	}
 	mygo.GlobalShortcut.UnregisterAll()
 	a.shortcutError = ""
 	s := a.settings.Get().Shortcuts
-	if err := mygo.GlobalShortcut.Register(s.OpenClipboard, func() {
-		a.showClipboard()
-	}); err != nil {
-		log.Println("register clipboard shortcut:", err)
-		a.shortcutError = fmt.Sprintf("%s：%v", s.OpenClipboard, err)
-	}
-	if err := mygo.GlobalShortcut.Register(s.OpenPreference, func() {
-		a.showPreferences()
-	}); err != nil {
-		log.Println("register preference shortcut:", err)
-		if a.shortcutError != "" {
-			a.shortcutError += "\n"
+	if s.OpenClipboard != "" {
+		if err := mygo.GlobalShortcut.Register(s.OpenClipboard, func() {
+			a.showClipboard()
+		}); err != nil {
+			log.Println("register clipboard shortcut:", err)
+			a.shortcutError = fmt.Sprintf("%s：%v", s.OpenClipboard, err)
 		}
-		a.shortcutError += fmt.Sprintf("%s：%v", s.OpenPreference, err)
+	}
+	if s.OpenPreference != "" {
+		if err := mygo.GlobalShortcut.Register(s.OpenPreference, func() {
+			a.showPreferences()
+		}); err != nil {
+			log.Println("register preference shortcut:", err)
+			if a.shortcutError != "" {
+				a.shortcutError += "\n"
+			}
+			a.shortcutError += fmt.Sprintf("%s：%v", s.OpenPreference, err)
+		}
 	}
 	a.invalidateAll()
+}
+
+// syncWinV 按设置启停 Win+V 接管钩子（仅 Windows）。
+func (a *App) syncWinV() {
+	setWinVHook(a.settings.Get().Shortcuts.WinV, func() {
+		a.showClipboard()
+	})
 }
 
 func (a *App) setupTray() {
@@ -363,6 +386,7 @@ func main() {
 		a.ensureClipboardWindow()
 		a.setupTray()
 		a.registerShortcuts()
+		a.syncWinV()
 		a.store.Cleanup(a.settings.Get())
 		a.clip.Start(a.clipUI.handleInsert)
 		if !a.settings.Get().Onboarding.Completed {

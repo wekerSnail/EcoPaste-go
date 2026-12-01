@@ -16,8 +16,8 @@ type PreferencesUI struct {
 
 	scrolls [6]ui.ScrollState
 
-	shortcutClip string
-	shortcutPref string
+	recording int
+	recordMsg string
 
 	usage StorageUsage
 
@@ -27,12 +27,9 @@ type PreferencesUI struct {
 }
 
 func newPreferencesUI(a *App) *PreferencesUI {
-	s := a.settings.Get()
 	return &PreferencesUI{
-		app:          a,
-		tab:          0,
-		shortcutClip: s.Shortcuts.OpenClipboard,
-		shortcutPref: s.Shortcuts.OpenPreference,
+		app: a,
+		tab: 0,
 	}
 }
 
@@ -45,7 +42,8 @@ func (u *PreferencesUI) view(c *ui.Context) {
 	if t.Dark {
 		bg = ui.Hex("#000000")
 	}
-	ui.Row(c).Fill().AlignItems(ui.Stretch).Background(bg).Children(func() {
+	root := ui.Row(c).Fill().AlignItems(ui.Stretch).Background(bg)
+	root.Children(func() {
 		u.sidebar(c)
 		u.content(c)
 	})
@@ -106,6 +104,9 @@ func (u *PreferencesUI) sidebar(c *ui.Context) {
 				}
 			})
 			if row.Clicked() {
+				if u.recording != 0 {
+					u.cancelRecording()
+				}
 				u.tab = i
 				u.scrolls[i] = ui.ScrollState{}
 				u.message = ""
@@ -464,21 +465,43 @@ func (u *PreferencesUI) shortcutsTab(c *ui.Context) {
 	t := c.Theme()
 	s := u.app.settings.Get()
 
-	clip := s.Shortcuts.OpenClipboard
 	settingRow(c, u.app.t("pref.shortcut.openClipboard"), u.app.t("pref.shortcut.desc"), func() {
-		in := ui.TextInput(c, &clip).Width(140)
-		if in.Submitted() {
-			u.applyShortcut(true, clip)
-		}
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+			u.shortcutRecorder(c, 1, s.Shortcuts.OpenClipboard, u.app.t("pref.shortcut.openClipboard")+" 快捷键")
+			if s.Shortcuts.OpenClipboard != "" {
+				if b := iconButton(c, iconX, u.app.t("pref.shortcut.clear"), false); b.Clicked() {
+					u.clearShortcut(true)
+				}
+			}
+		})
 	})
 
-	pref := s.Shortcuts.OpenPreference
 	settingRow(c, u.app.t("pref.shortcut.openPreference"), "", func() {
-		in := ui.TextInput(c, &pref).Width(140)
-		if in.Submitted() {
-			u.applyShortcut(false, pref)
-		}
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+			u.shortcutRecorder(c, 2, s.Shortcuts.OpenPreference, u.app.t("pref.shortcut.openPreference")+" 快捷键")
+			if s.Shortcuts.OpenPreference != "" {
+				if b := iconButton(c, iconX, u.app.t("pref.shortcut.clear"), false); b.Clicked() {
+					u.clearShortcut(false)
+				}
+			}
+		})
 	})
+
+	if platformName() == "windows" {
+		winv := s.Shortcuts.WinV
+		settingRow(c, u.app.t("pref.shortcut.winV"), u.app.t("pref.shortcut.winV.desc"), func() {
+			if ui.Switch(c, &winv).Changed() {
+				u.app.updateSettings(func(st *Settings) { st.Shortcuts.WinV = winv })
+			}
+		})
+	}
+
+	if u.recording != 0 {
+		ui.Text(c, u.app.t("pref.shortcut.recordingHint")).FontSize(12).TextColor(t.Accent).Padding(12, 0, 0, 0)
+		if u.recordMsg != "" {
+			ui.Text(c, u.recordMsg).FontSize(12).TextColor(t.Danger).Padding(2, 0, 0, 0)
+		}
+	}
 
 	if u.app.shortcutError != "" {
 		ui.Text(c, u.app.t("pref.shortcut.failed")).FontSize(12).TextColor(t.Danger).Padding(12, 0, 0, 0)
@@ -486,33 +509,138 @@ func (u *PreferencesUI) shortcutsTab(c *ui.Context) {
 	}
 }
 
-func (u *PreferencesUI) applyShortcut(clipboard bool, value string) {
-	value = strings.TrimSpace(value)
-	if value == "" || !strings.Contains(value, "+") {
-		u.message = u.app.t("pref.shortcut.invalid")
-		u.messageBad = true
-		u.messageAt = time.Now().Add(3 * time.Second)
+// shortcutRecorder 画一个可点击录制快捷键的输入框。
+func (u *PreferencesUI) shortcutRecorder(c *ui.Context, which int, value, label string) ui.Element {
+	t := c.Theme()
+	recording := u.recording == which
+	b := ui.Row(c).Height(32).Width(140).Padding(0, 10).Radius(6).
+		AlignItems(ui.Center).Cursor(ui.CursorPointer).Border(1, t.Border).Background(t.Surface).Focusable()
+	b.Label(label)
+	b.HandleInput(func(ev ui.InputEvent) bool {
+		if u.recording != which {
+			return false
+		}
+		u.onInput(ev)
+		return ev.Kind == ui.InputKeyDown
+	})
+	if recording {
+		b.BorderColor(t.Accent)
+	} else if b.Hovered() {
+		b.BorderColor(t.Accent)
+	}
+	b.Children(func() {
+		text := value
+		color := t.Text
+		if recording {
+			text = u.app.t("pref.shortcut.recording")
+			color = t.Accent
+		} else if value == "" {
+			text = u.app.t("pref.shortcut.unbound")
+			color = t.TextMuted
+		}
+		ui.Text(c, text).FontSize(12).TextColor(color).SingleLine()
+	})
+	if b.Clicked() {
+		if recording {
+			u.cancelRecording()
+		} else {
+			u.startRecording(which)
+			b.Focus()
+		}
+	}
+	return b
+}
+
+// startRecording 进入录制状态，暂时停用已有全局快捷键与 Win+V 接管。
+func (u *PreferencesUI) startRecording(which int) {
+	u.recording = which
+	u.recordMsg = ""
+	if mygo.App.IsReady() {
+		mygo.GlobalShortcut.UnregisterAll()
+		setWinVHook(false, nil)
+	}
+}
+
+// cancelRecording 退出录制并恢复快捷键。
+func (u *PreferencesUI) cancelRecording() {
+	if u.recording == 0 {
 		return
 	}
+	u.recording = 0
+	u.recordMsg = ""
+	u.app.registerShortcuts()
+	u.app.syncWinV()
+}
+
+// onInput 在录制状态捕获按键并生成绑定。
+func (u *PreferencesUI) onInput(ev ui.InputEvent) {
+	if u.recording == 0 || ev.Kind != ui.InputKeyDown || ev.Repeat {
+		return
+	}
+	if isModifierCode(ev.Code) {
+		return
+	}
+	if ev.Key == ui.KeyEscape {
+		u.cancelRecording()
+		return
+	}
+	if (ev.Key == ui.KeyBackspace || ev.Key == ui.KeyDelete) && ev.Mods == 0 {
+		u.clearShortcut(u.recording == 1)
+		return
+	}
+	name, ok := acceleratorKeyName(ev)
+	if !ok {
+		return
+	}
+	if ev.Mods == 0 && !isFunctionKey(ev.PhysicalKey) {
+		u.recordMsg = u.app.t("pref.shortcut.needModifier")
+		return
+	}
+	value := formatShortcut(ev.Mods, name)
 	s := u.app.settings.Get()
 	other := s.Shortcuts.OpenPreference
-	if !clipboard {
+	if u.recording != 1 {
 		other = s.Shortcuts.OpenClipboard
 	}
-	if strings.EqualFold(value, other) {
-		u.message = u.app.t("pref.shortcut.duplicate")
-		u.messageBad = true
-		u.messageAt = time.Now().Add(3 * time.Second)
+	if other != "" && strings.EqualFold(other, value) {
+		u.recordMsg = u.app.t("pref.shortcut.duplicate")
 		return
 	}
+	u.commitRecorded(value)
+}
+
+func (u *PreferencesUI) commitRecorded(value string) {
+	which := u.recording
+	u.recording = 0
+	u.recordMsg = ""
 	u.app.updateSettings(func(st *Settings) {
-		if clipboard {
+		if which == 1 {
 			st.Shortcuts.OpenClipboard = value
 		} else {
 			st.Shortcuts.OpenPreference = value
 		}
 	})
-	u.message = ""
+	u.app.syncWinV()
+	u.message = u.app.t("pref.shortcut.updated")
+	u.messageBad = false
+	u.messageAt = time.Now().Add(3 * time.Second)
+}
+
+// clearShortcut 解除一个快捷键绑定。
+func (u *PreferencesUI) clearShortcut(clipboard bool) {
+	u.recording = 0
+	u.recordMsg = ""
+	u.app.updateSettings(func(st *Settings) {
+		if clipboard {
+			st.Shortcuts.OpenClipboard = ""
+		} else {
+			st.Shortcuts.OpenPreference = ""
+		}
+	})
+	u.app.syncWinV()
+	u.message = u.app.t("pref.shortcut.cleared")
+	u.messageBad = false
+	u.messageAt = time.Now().Add(3 * time.Second)
 }
 
 func (u *PreferencesUI) storageTab(c *ui.Context) {
