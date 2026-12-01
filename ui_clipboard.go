@@ -301,6 +301,11 @@ func (a *ClipboardUI) header(c *ui.Context) {
 			a.selected = 0
 			a.reload()
 		}
+		// 粘贴快捷键仍是回车时，搜索框里的回车也算作粘贴高亮项。
+		if sf.Submitted() && !a.noteOpen && !a.groupOpen &&
+			isPlainShortcut(a.app.settings.Get().Shortcuts.Panel.PasteSelected, ui.KeyEnter) {
+			a.pasteSelected(false)
+		}
 		_ = body
 
 		pinBtn := iconButton(c, iconPin, a.app.t(map[bool]string{true: "unpin", false: "pin"}[a.pinned]), a.pinned)
@@ -618,13 +623,16 @@ func (a *ClipboardUI) emptyState(c *ui.Context) {
 
 func (a *ClipboardUI) footer(c *ui.Context) {
 	t := c.Theme()
+	rows := a.shortcutHelpRows()
 	var anchor ui.Element
 	ui.Row(c).Padding(12, 4, 12, 4).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, a.app.t("footer.total", a.total)).FontSize(12).TextColor(t.TextMuted)
 		ui.Box(c).Grow(1)
-		anchor = iconButton(c, iconKeyboard, a.app.t("footer.shortcuts"), false)
-		if anchor.Clicked() {
-			a.showShortcuts = !a.showShortcuts
+		if len(rows) > 0 {
+			anchor = iconButton(c, iconKeyboard, a.app.t("footer.shortcuts"), false)
+			if anchor.Clicked() {
+				a.showShortcuts = !a.showShortcuts
+			}
 		}
 	})
 	if anchor.Valid() {
@@ -634,35 +642,60 @@ func (a *ClipboardUI) footer(c *ui.Context) {
 	}
 }
 
+type shortcutHelpRow struct {
+	label string
+	keys  []string
+}
+
+// shortcutHelpRows 按当前配置生成帮助内容，未绑定的动作不显示。
+func (a *ClipboardUI) shortcutHelpRows() []shortcutHelpRow {
+	ps := a.app.settings.Get().Shortcuts.Panel
+	rows := []shortcutHelpRow{
+		{a.app.t("shortcut.pasteSelected"), displayShortcutParts(ps.PasteSelected)},
+		{a.app.t("shortcut.pasteSelectedPlain"), displayShortcutParts(ps.PasteSelectedPlain)},
+		{a.app.t("shortcut.pasteNth"), displayRangeParts(ps.PasteNth)},
+		{a.app.t("shortcut.copySelected"), displayShortcutParts(ps.CopySelected)},
+		{a.app.t("shortcut.openSelected"), displayShortcutParts(ps.OpenSelected)},
+		{a.app.t("shortcut.noteSelected"), displayShortcutParts(ps.NoteSelected)},
+		{a.app.t("shortcut.favoriteSelected"), displayShortcutParts(ps.FavoriteSelected)},
+		{a.app.t("shortcut.pinSelected"), displayShortcutParts(ps.PinSelected)},
+		{a.app.t("shortcut.deleteSelected"), displayShortcutParts(ps.DeleteSelected)},
+		{a.app.t("shortcut.navigate"), append(displayShortcutParts(ps.SelectPrev), displayShortcutParts(ps.SelectNext)...)},
+		{a.app.t("shortcut.focusSearch"), displayShortcutParts(ps.FocusSearch)},
+		{a.app.t("shortcut.toggleRange"), displayShortcutParts(ps.ToggleRange)},
+		{a.app.t("shortcut.switchCategory"), append(displayShortcutParts(ps.CategoryPrev), displayShortcutParts(ps.CategoryNext)...)},
+		{a.app.t("shortcut.createGroup"), displayShortcutParts(ps.CreateGroup)},
+		{a.app.t("shortcut.pinWindow"), displayShortcutParts(ps.PinWindow)},
+		{a.app.t("shortcut.showShortcuts"), displayShortcutParts(ps.ShowShortcuts)},
+		{a.app.t("shortcut.openPreference"), displayShortcutParts(ps.OpenPreference)},
+		{a.app.t("shortcut.closeWindow"), displayShortcutParts(ps.CloseWindow)},
+	}
+	out := rows[:0]
+	for _, row := range rows {
+		if len(row.keys) > 0 {
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
 func (a *ClipboardUI) shortcutPanel(c *ui.Context) {
 	t := c.Theme()
+	rows := a.shortcutHelpRows()
+	if len(rows) == 0 {
+		return
+	}
 	ui.Column(c).Width(300).Padding(12).Gap(2).Radius(8).Background(t.Background).
 		Border(1, t.Border).Shadow(0, 10, 30, 0, ui.RGBA(0, 0, 0, 0.22)).
 		Children(func() {
 			ui.Text(c, a.app.t("footer.shortcuts")).FontSize(13).Bold().Padding(0, 0, 4, 0)
-			sc := ui.Scroll(c).Height(320).Children(func() {
+			ui.Scroll(c).Height(320).Children(func() {
 				ui.Column(c).Gap(2).Children(func() {
-					shortcutRow(c, a.app.t("shortcut.pasteSelected"), "Enter")
-					shortcutRow(c, a.app.t("shortcut.pasteSelectedPlain"), "Ctrl", "Enter")
-					shortcutRow(c, a.app.t("shortcut.pasteNth"), "Ctrl", "1-0")
-					shortcutRow(c, a.app.t("shortcut.copySelected"), "Ctrl", "C")
-					shortcutRow(c, a.app.t("shortcut.openSelected"), "Ctrl", "O")
-					shortcutRow(c, a.app.t("shortcut.noteSelected"), "Ctrl", "M")
-					shortcutRow(c, a.app.t("shortcut.favoriteSelected"), "Ctrl", "D")
-					shortcutRow(c, a.app.t("shortcut.pinSelected"), "Ctrl", "T")
-					shortcutRow(c, a.app.t("shortcut.deleteSelected"), "Ctrl", "⌫")
-					shortcutRow(c, a.app.t("shortcut.navigate"), "↑", "↓")
-					shortcutRow(c, a.app.t("shortcut.focusSearch"), "Ctrl", "F")
-					shortcutRow(c, a.app.t("shortcut.toggleRange"), "Ctrl", "Q")
-					shortcutRow(c, a.app.t("shortcut.switchCategory"), "←", "→")
-					shortcutRow(c, a.app.t("shortcut.createGroup"), "Ctrl", "N")
-					shortcutRow(c, a.app.t("shortcut.pinWindow"), "Ctrl", "P")
-					shortcutRow(c, a.app.t("shortcut.showShortcuts"), "Ctrl", "K")
-					shortcutRow(c, a.app.t("shortcut.openPreference"), "Ctrl", ",")
-					shortcutRow(c, a.app.t("shortcut.closeWindow"), "Esc")
+					for _, row := range rows {
+						shortcutRow(c, row.label, row.keys...)
+					}
 				})
 			})
-			_ = sc
 		})
 }
 
@@ -938,10 +971,12 @@ func (a *ClipboardUI) onRowDoubleClick(it *Item) {
 }
 
 func (a *ClipboardUI) handleShortcuts(c *ui.Context) {
-	if c.Shortcut(0, ui.KeyDown) {
+	ps := a.app.settings.Get().Shortcuts.Panel
+
+	if shortcutMatches(c, ps.SelectNext) {
 		a.moveSelection(1)
 	}
-	if c.Shortcut(0, ui.KeyUp) {
+	if shortcutMatches(c, ps.SelectPrev) {
 		a.moveSelection(-1)
 	}
 	if c.Shortcut(0, ui.KeyHome) {
@@ -959,41 +994,41 @@ func (a *ClipboardUI) handleShortcuts(c *ui.Context) {
 	if c.Shortcut(0, ui.KeySpace) && !a.search.Focused(c) && !a.noteOpen && !a.groupOpen {
 		a.togglePreview()
 	}
-	if c.Shortcut(0, ui.KeyEnter) && !a.search.Focused(c) && !a.noteOpen && !a.groupOpen {
+	if shortcutMatches(c, ps.PasteSelected) && !a.noteOpen && !a.groupOpen {
 		a.pasteSelected(false)
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyF) {
+	if shortcutMatches(c, ps.FocusSearch) {
 		a.search.Focus()
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyC) {
+	if shortcutMatches(c, ps.CopySelected) {
 		if it := a.selectedItem(); it != nil {
 			a.pending = func() { a.copyItem(it, false) }
 		}
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyO) {
+	if shortcutMatches(c, ps.OpenSelected) {
 		a.openSelected()
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyD) {
+	if shortcutMatches(c, ps.FavoriteSelected) {
 		if it := a.selectedItem(); it != nil {
 			a.pending = func() { a.toggleFavorite(it) }
 		}
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyT) {
+	if shortcutMatches(c, ps.PinSelected) {
 		if it := a.selectedItem(); it != nil {
 			a.pending = func() { a.togglePinned(it) }
 		}
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyM) {
+	if shortcutMatches(c, ps.NoteSelected) {
 		if it := a.selectedItem(); it != nil {
 			a.openNote(it)
 		}
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyBackspace) {
+	if shortcutMatches(c, ps.DeleteSelected) {
 		if it := a.selectedItem(); it != nil {
 			a.pending = func() { a.requestDelete(it) }
 		}
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyQ) {
+	if shortcutMatches(c, ps.ToggleRange) {
 		if a.rangeSel == "all" {
 			a.rangeSel = "favorite"
 		} else {
@@ -1001,30 +1036,30 @@ func (a *ClipboardUI) handleShortcuts(c *ui.Context) {
 		}
 		a.reload()
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyN) {
+	if shortcutMatches(c, ps.CreateGroup) {
 		a.groupEditID = ""
 		a.groupDraft = ""
 		a.groupOpen = true
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyP) {
+	if shortcutMatches(c, ps.PinWindow) {
 		a.pinned = !a.pinned
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyK) {
+	if shortcutMatches(c, ps.ShowShortcuts) && len(a.shortcutHelpRows()) > 0 {
 		a.showShortcuts = !a.showShortcuts
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyComma) {
+	if shortcutMatches(c, ps.OpenPreference) {
 		a.app.showPreferences()
 	}
-	if c.Shortcut(0, ui.KeyLeft) {
+	if shortcutMatches(c, ps.CategoryPrev) {
 		a.cycleCategory(-1)
 	}
-	if c.Shortcut(0, ui.KeyRight) {
+	if shortcutMatches(c, ps.CategoryNext) {
 		a.cycleCategory(1)
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyEnter) {
+	if shortcutMatches(c, ps.PasteSelectedPlain) {
 		a.pasteSelected(true)
 	}
-	if c.Shortcut(0, ui.KeyEscape) {
+	if shortcutMatches(c, ps.CloseWindow) {
 		switch {
 		case a.showShortcuts:
 			a.showShortcuts = false
@@ -1048,27 +1083,29 @@ func (a *ClipboardUI) handleShortcuts(c *ui.Context) {
 		}
 	}
 
-	// Ctrl+1..9 / Ctrl+0 快速粘贴。
-	keys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9, ui.Key0}
-	for i, k := range keys {
-		if c.Shortcut(ui.Cmd, k) {
-			idx := i
-			if idx < len(a.items) {
-				it := a.items[idx]
-				plain := a.app.settings.Get().Clipboard.Content.PastePlain
-				a.pending = func() {
-					_ = a.app.clip.WriteItem(&it, plain)
-					if a.app.settings.Get().Clipboard.Content.UpdateOnReuse {
-						_ = a.app.store.TouchItem(it.ID)
+	// 修饰键 + 数字 1..9 / 0 快速粘贴。
+	if mods, ok := parseModifierPrefix(ps.PasteNth); ok {
+		keys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9, ui.Key0}
+		for i, k := range keys {
+			if c.Shortcut(mods, k) {
+				idx := i
+				if idx < len(a.items) {
+					it := a.items[idx]
+					plain := a.app.settings.Get().Clipboard.Content.PastePlain
+					a.pending = func() {
+						_ = a.app.clip.WriteItem(&it, plain)
+						if a.app.settings.Get().Clipboard.Content.UpdateOnReuse {
+							_ = a.app.store.TouchItem(it.ID)
+						}
+						a.app.hideClipboard()
+						go func() {
+							time.Sleep(90 * time.Millisecond)
+							mygo.RunOnMain(sendPasteKeystroke)
+						}()
 					}
-					a.app.hideClipboard()
-					go func() {
-						time.Sleep(90 * time.Millisecond)
-						mygo.RunOnMain(sendPasteKeystroke)
-					}()
 				}
+				break
 			}
-			break
 		}
 	}
 }

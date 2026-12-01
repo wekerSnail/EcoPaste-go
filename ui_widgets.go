@@ -50,7 +50,7 @@ func separator(c *ui.Context) {
 	ui.Box(c).Width(1).Height(16).Background(c.Theme().Border).Margin(4, 0)
 }
 
-// keyBadge 是快捷键面板里的键帽。
+// keyBadge 是展示单个按键的键帽。
 func keyBadge(c *ui.Context, label string) {
 	t := c.Theme()
 	ui.Box(c).Padding(3, 7).Radius(4).Background(t.SurfaceHover).Children(func() {
@@ -58,7 +58,7 @@ func keyBadge(c *ui.Context, label string) {
 	})
 }
 
-// shortcutRow 是快捷键面板里的一行。
+// shortcutRow 是快捷键帮助里的一行。
 func shortcutRow(c *ui.Context, label string, keys ...string) {
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Padding(2, 0).Children(func() {
 		ui.Text(c, label).FontSize(12).Grow(1).SingleLine()

@@ -29,6 +29,188 @@ func isFunctionKey(k ui.Key) bool {
 	return false
 }
 
+// isPlainShortcutKey 判断面板快捷键里允许单独绑定（不带修饰键）的按键。
+func isPlainShortcutKey(k ui.Key) bool {
+	switch k {
+	case ui.KeyEnter, ui.KeyEscape, ui.KeyUp, ui.KeyDown, ui.KeyLeft, ui.KeyRight,
+		ui.KeyHome, ui.KeyEnd, ui.KeyPageUp, ui.KeyPageDown:
+		return true
+	}
+	return false
+}
+
+var (
+	letterKeys = []ui.Key{ui.KeyA, ui.KeyB, ui.KeyC, ui.KeyD, ui.KeyE, ui.KeyF, ui.KeyG,
+		ui.KeyH, ui.KeyI, ui.KeyJ, ui.KeyK, ui.KeyL, ui.KeyM, ui.KeyN, ui.KeyO, ui.KeyP,
+		ui.KeyQ, ui.KeyR, ui.KeyS, ui.KeyT, ui.KeyU, ui.KeyV, ui.KeyW, ui.KeyX, ui.KeyY, ui.KeyZ}
+	digitKeys    = []ui.Key{ui.Key0, ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
+	functionKeys = []ui.Key{ui.KeyF1, ui.KeyF2, ui.KeyF3, ui.KeyF4, ui.KeyF5, ui.KeyF6,
+		ui.KeyF7, ui.KeyF8, ui.KeyF9, ui.KeyF10, ui.KeyF11, ui.KeyF12}
+)
+
+// acceleratorKey 把加速器里的按键名（acceleratorKeyName 的输出）还原为 ui.Key。
+func acceleratorKey(name string) (ui.Key, bool) {
+	if len(name) == 1 {
+		c := name[0]
+		if c >= 'a' && c <= 'z' {
+			c -= 'a' - 'A'
+		}
+		if c >= 'A' && c <= 'Z' {
+			return letterKeys[c-'A'], true
+		}
+		if c >= '0' && c <= '9' {
+			return digitKeys[c-'0'], true
+		}
+	}
+	if len(name) >= 2 && (name[0] == 'F' || name[0] == 'f') {
+		if n := functionKeyIndex(name[1:]); n >= 0 {
+			return functionKeys[n], true
+		}
+	}
+	switch name {
+	case "-":
+		return ui.KeyMinus, true
+	case "=":
+		return ui.KeyEqual, true
+	case ",":
+		return ui.KeyComma, true
+	case ".":
+		return ui.KeyPeriod, true
+	case "/":
+		return ui.KeySlash, true
+	case ";":
+		return ui.KeySemicolon, true
+	case "'":
+		return ui.KeyQuote, true
+	case "[":
+		return ui.KeyBracketLeft, true
+	case "]":
+		return ui.KeyBracketRight, true
+	case "\\":
+		return ui.KeyBackslash, true
+	case "`":
+		return ui.KeyBackquote, true
+	}
+	switch strings.ToLower(name) {
+	case "enter", "return":
+		return ui.KeyEnter, true
+	case "escape", "esc":
+		return ui.KeyEscape, true
+	case "backspace":
+		return ui.KeyBackspace, true
+	case "tab":
+		return ui.KeyTab, true
+	case "space":
+		return ui.KeySpace, true
+	case "delete", "del":
+		return ui.KeyDelete, true
+	case "insert", "ins":
+		return ui.KeyInsert, true
+	case "home":
+		return ui.KeyHome, true
+	case "end":
+		return ui.KeyEnd, true
+	case "pageup":
+		return ui.KeyPageUp, true
+	case "pagedown":
+		return ui.KeyPageDown, true
+	case "left", "arrowleft":
+		return ui.KeyLeft, true
+	case "right", "arrowright":
+		return ui.KeyRight, true
+	case "up", "arrowup":
+		return ui.KeyUp, true
+	case "down", "arrowdown":
+		return ui.KeyDown, true
+	}
+	return 0, false
+}
+
+func functionKeyIndex(s string) int {
+	if s == "" || len(s) > 2 {
+		return -1
+	}
+	n := 0
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return -1
+		}
+		n = n*10 + int(r-'0')
+	}
+	if n < 1 || n > 12 {
+		return -1
+	}
+	return n - 1
+}
+
+// parseAccelerator 解析 "Ctrl+Backspace" 这类加速器。
+func parseAccelerator(value string) (ui.Modifiers, ui.Key, bool) {
+	parts := strings.Split(strings.TrimSpace(value), "+")
+	if len(parts) == 0 {
+		return 0, 0, false
+	}
+	keyName := strings.TrimSpace(parts[len(parts)-1])
+	if keyName == "" {
+		return 0, 0, false
+	}
+	key, ok := acceleratorKey(keyName)
+	if !ok {
+		return 0, 0, false
+	}
+	var mods ui.Modifiers
+	for _, raw := range parts[:len(parts)-1] {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "super", "cmd", "command", "win", "meta":
+			mods |= ui.Super
+		case "ctrl", "control":
+			mods |= ui.Ctrl
+		case "alt", "option":
+			mods |= ui.Alt
+		case "shift":
+			mods |= ui.Shift
+		default:
+			return 0, 0, false
+		}
+	}
+	return mods, key, true
+}
+
+// isPlainShortcut 报告 value 是否恰好是单独的这个按键（无修饰键）。
+func isPlainShortcut(value string, key ui.Key) bool {
+	mods, k, ok := parseAccelerator(value)
+	return ok && mods == 0 && k == key
+}
+
+// modifierKeyName 把修饰键的物理键码映射成加速器里的修饰键名。
+func modifierKeyName(code ui.KeyCode) (string, bool) {
+	switch code {
+	case ui.CodeControlLeft, ui.CodeControlRight:
+		return "Ctrl", true
+	case ui.CodeAltLeft, ui.CodeAltRight:
+		return "Alt", true
+	case ui.CodeShiftLeft, ui.CodeShiftRight:
+		return "Shift", true
+	case ui.CodeSuperLeft, ui.CodeSuperRight:
+		return "Super", true
+	}
+	return "", false
+}
+
+// parseModifierPrefix 解析只含一个修饰键的前缀绑定，如 "Ctrl"。
+func parseModifierPrefix(value string) (ui.Modifiers, bool) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "ctrl", "control":
+		return ui.Ctrl, true
+	case "alt", "option":
+		return ui.Alt, true
+	case "shift":
+		return ui.Shift, true
+	case "super", "cmd", "command", "win", "meta":
+		return ui.Super, true
+	}
+	return 0, false
+}
+
 // acceleratorKeyName 把录制到的按键转换成 MyGo 加速器里的键名。
 func acceleratorKeyName(ev ui.InputEvent) (string, bool) {
 	k := ev.PhysicalKey

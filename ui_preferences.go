@@ -9,6 +9,12 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// 录制项编号：全局快捷键用 1、2，面板快捷键从 panelRecordBase 起。
+const (
+	recOpenClipboard  = 1
+	recOpenPreference = 2
+)
+
 // PreferencesUI 是偏好设置窗口。
 type PreferencesUI struct {
 	app *App
@@ -179,7 +185,7 @@ func (u *PreferencesUI) tabTitle() (string, string) {
 	case 2:
 		return u.app.t("pref.clipboard"), u.app.t("pref.clipboard.desc")
 	case 3:
-		return u.app.t("pref.shortcuts"), u.app.t("pref.shortcut.desc")
+		return u.app.t("pref.shortcuts"), u.app.t("pref.shortcut.tabDesc")
 	case 4:
 		return u.app.t("pref.storage"), u.app.t("pref.storage.hint")
 	default:
@@ -495,25 +501,11 @@ func (u *PreferencesUI) shortcutsTab(c *ui.Context) {
 	s := u.app.settings.Get()
 
 	settingRow(c, u.app.t("pref.shortcut.openClipboard"), u.app.t("pref.shortcut.desc"), func() {
-		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-			u.shortcutRecorder(c, 1, s.Shortcuts.OpenClipboard, u.app.t("pref.shortcut.openClipboard")+" 快捷键")
-			if s.Shortcuts.OpenClipboard != "" {
-				if b := iconButton(c, iconX, u.app.t("pref.shortcut.clear"), false); b.Clicked() {
-					u.clearShortcut(true)
-				}
-			}
-		})
+		u.shortcutRow(c, recOpenClipboard, s.Shortcuts.OpenClipboard, u.app.t("pref.shortcut.openClipboard"))
 	})
 
 	settingRow(c, u.app.t("pref.shortcut.openPreference"), "", func() {
-		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-			u.shortcutRecorder(c, 2, s.Shortcuts.OpenPreference, u.app.t("pref.shortcut.openPreference")+" 快捷键")
-			if s.Shortcuts.OpenPreference != "" {
-				if b := iconButton(c, iconX, u.app.t("pref.shortcut.clear"), false); b.Clicked() {
-					u.clearShortcut(false)
-				}
-			}
-		})
+		u.shortcutRow(c, recOpenPreference, s.Shortcuts.OpenPreference, u.app.t("pref.shortcut.openPreference"))
 	})
 
 	if platformName() == "windows" {
@@ -525,8 +517,30 @@ func (u *PreferencesUI) shortcutsTab(c *ui.Context) {
 		})
 	}
 
+	sectionTitle(c, u.app.t("pref.shortcut.panel"))
+	ui.Text(c, u.app.t("pref.shortcut.panel.desc")).FontSize(12).TextColor(t.TextMuted).Padding(12, 2, 12, 6)
+	for _, spec := range panelShortcutSpecs {
+		spec := spec
+		value := spec.Get(s.Shortcuts.Panel)
+		label := u.app.t(spec.LabelKey)
+		settingRow(c, label, "", func() {
+			// 按键族只绑定前缀，数字固定，所以在录制框前说明。
+			if spec.Range {
+				ui.Text(c, u.app.t("pref.shortcut.rangeNote")).FontSize(12).TextColor(t.TextMuted)
+			}
+			u.shortcutRow(c, spec.ID, value, label)
+		})
+	}
+
 	if u.recording != 0 {
-		ui.Text(c, u.app.t("pref.shortcut.recordingHint")).FontSize(12).TextColor(t.Accent).Padding(12, 0, 0, 0)
+		hint := u.app.t("pref.shortcut.recordingHint")
+		if spec := panelSpecByID(u.recording); spec != nil {
+			hint = u.app.t("pref.shortcut.recordingHintPanel")
+			if spec.Range {
+				hint = u.app.t("pref.shortcut.recordingHintRange")
+			}
+		}
+		ui.Text(c, hint).FontSize(12).TextColor(t.Accent).Padding(12, 0, 0, 0)
 		if u.recordMsg != "" {
 			ui.Text(c, u.recordMsg).FontSize(12).TextColor(t.Danger).Padding(2, 0, 0, 0)
 		}
@@ -536,6 +550,18 @@ func (u *PreferencesUI) shortcutsTab(c *ui.Context) {
 		ui.Text(c, u.app.t("pref.shortcut.failed")).FontSize(12).TextColor(t.Danger).Padding(12, 0, 0, 0)
 		ui.Text(c, u.app.shortcutError).FontSize(11).TextColor(t.Danger).Padding(2, 12, 0, 0)
 	}
+}
+
+// shortcutRow 画一个录制框与清除按钮。
+func (u *PreferencesUI) shortcutRow(c *ui.Context, which int, value, label string) {
+	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+		u.shortcutRecorder(c, which, value, label+" "+u.app.t("pref.shortcut.suffix"))
+		if value != "" {
+			if b := iconButton(c, iconX, u.app.t("pref.shortcut.clear"), false); b.Clicked() {
+				u.clearShortcut(which)
+			}
+		}
+	})
 }
 
 // shortcutRecorder 画一个可点击录制快捷键的输入框。
@@ -558,7 +584,7 @@ func (u *PreferencesUI) shortcutRecorder(c *ui.Context, which int, value, label 
 		b.BorderColor(t.Accent)
 	}
 	b.Children(func() {
-		text := value
+		text := displayShortcutText(value)
 		color := t.Text
 		if recording {
 			text = u.app.t("pref.shortcut.recording")
@@ -606,15 +632,33 @@ func (u *PreferencesUI) onInput(ev ui.InputEvent) {
 	if u.recording == 0 || ev.Kind != ui.InputKeyDown || ev.Repeat {
 		return
 	}
-	if isModifierCode(ev.Code) {
-		return
-	}
-	if ev.Key == ui.KeyEscape {
+	spec := panelSpecByID(u.recording)
+	isRange := spec != nil && spec.Range
+
+	// 全局快捷键录制时 Esc 取消；普通面板快捷键允许把 Esc 绑给某个动作。
+	if ev.Key == ui.KeyEscape && (spec == nil || isRange) {
 		u.cancelRecording()
 		return
 	}
 	if (ev.Key == ui.KeyBackspace || ev.Key == ui.KeyDelete) && ev.Mods == 0 {
-		u.clearShortcut(u.recording == 1)
+		u.clearShortcut(u.recording)
+		return
+	}
+	if isRange {
+		// 按键族只绑定一个修饰键，数字 1-0 固定。
+		name, ok := modifierKeyName(ev.Code)
+		if !ok {
+			u.recordMsg = u.app.t("pref.shortcut.needPrefix")
+			return
+		}
+		if u.shortcutConflict(u.recording, name) {
+			u.recordMsg = u.app.t("pref.shortcut.duplicate")
+			return
+		}
+		u.commitRecorded(name)
+		return
+	}
+	if isModifierCode(ev.Code) {
 		return
 	}
 	name, ok := acceleratorKeyName(ev)
@@ -625,21 +669,49 @@ func (u *PreferencesUI) onInput(ev ui.InputEvent) {
 	if key == ui.KeyUnknown {
 		key = ev.Key
 	}
-	if ev.Mods == 0 && !isFunctionKey(key) {
-		u.recordMsg = u.app.t("pref.shortcut.needModifier")
-		return
+	if ev.Mods == 0 {
+		plain := spec != nil && isPlainShortcutKey(key)
+		if !plain && !isFunctionKey(key) {
+			u.recordMsg = u.app.t("pref.shortcut.needModifier")
+			return
+		}
 	}
 	value := formatShortcut(ev.Mods, name)
-	s := u.app.settings.Get()
-	other := s.Shortcuts.OpenPreference
-	if u.recording != 1 {
-		other = s.Shortcuts.OpenClipboard
-	}
-	if other != "" && strings.EqualFold(other, value) {
+	if u.shortcutConflict(u.recording, value) {
 		u.recordMsg = u.app.t("pref.shortcut.duplicate")
 		return
 	}
 	u.commitRecorded(value)
+}
+
+// shortcutConflict 报告 value 是否已被其它快捷键占用，按键族按其占用的所有键判断。
+func (u *PreferencesUI) shortcutConflict(which int, value string) bool {
+	s := u.app.settings.Get()
+	spec := panelSpecByID(which)
+	want := shortcutVariants(value, spec != nil && spec.Range)
+	conflict := func(id int, v string, isRange bool) bool {
+		if id == which || v == "" {
+			return false
+		}
+		for _, a := range want {
+			for _, b := range shortcutVariants(v, isRange) {
+				if strings.EqualFold(a, b) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if conflict(recOpenClipboard, s.Shortcuts.OpenClipboard, false) ||
+		conflict(recOpenPreference, s.Shortcuts.OpenPreference, false) {
+		return true
+	}
+	for _, panel := range panelShortcutSpecs {
+		if conflict(panel.ID, panel.Get(s.Shortcuts.Panel), panel.Range) {
+			return true
+		}
+	}
+	return false
 }
 
 func (u *PreferencesUI) commitRecorded(value string) {
@@ -647,12 +719,18 @@ func (u *PreferencesUI) commitRecorded(value string) {
 	u.recording = 0
 	u.recordMsg = ""
 	u.app.updateSettings(func(st *Settings) {
-		if which == 1 {
+		if spec := panelSpecByID(which); spec != nil {
+			spec.Set(&st.Shortcuts.Panel, value)
+			return
+		}
+		if which == recOpenClipboard {
 			st.Shortcuts.OpenClipboard = value
 		} else {
 			st.Shortcuts.OpenPreference = value
 		}
 	})
+	// 录制期间全局快捷键被注销；即使绑定值未变化也要重新注册。
+	u.app.registerShortcuts()
 	u.app.syncWinV()
 	u.message = u.app.t("pref.shortcut.updated")
 	u.messageBad = false
@@ -660,11 +738,15 @@ func (u *PreferencesUI) commitRecorded(value string) {
 }
 
 // clearShortcut 解除一个快捷键绑定。
-func (u *PreferencesUI) clearShortcut(clipboard bool) {
+func (u *PreferencesUI) clearShortcut(which int) {
 	u.recording = 0
 	u.recordMsg = ""
 	u.app.updateSettings(func(st *Settings) {
-		if clipboard {
+		if spec := panelSpecByID(which); spec != nil {
+			spec.Set(&st.Shortcuts.Panel, "")
+			return
+		}
+		if which == recOpenClipboard {
 			st.Shortcuts.OpenClipboard = ""
 		} else {
 			st.Shortcuts.OpenPreference = ""

@@ -49,9 +49,65 @@ type AppearanceSettings struct {
 }
 
 type ShortcutSettings struct {
-	OpenClipboard  string `json:"openClipboard"`
-	OpenPreference string `json:"openPreference"`
-	WinV           bool   `json:"winV"`
+	OpenClipboard  string         `json:"openClipboard"`
+	OpenPreference string         `json:"openPreference"`
+	WinV           bool           `json:"winV"`
+	Panel          PanelShortcuts `json:"panel"`
+}
+
+// PanelShortcuts 是剪贴板窗口内部快捷键，可在偏好设置中修改或清空。
+type PanelShortcuts struct {
+	PasteSelected      string `json:"pasteSelected"`
+	PasteSelectedPlain string `json:"pasteSelectedPlain"`
+	PasteNth           string `json:"pasteNth"`
+	CopySelected       string `json:"copySelected"`
+	OpenSelected       string `json:"openSelected"`
+	NoteSelected       string `json:"noteSelected"`
+	FavoriteSelected   string `json:"favoriteSelected"`
+	PinSelected        string `json:"pinSelected"`
+	DeleteSelected     string `json:"deleteSelected"`
+	SelectPrev         string `json:"selectPrev"`
+	SelectNext         string `json:"selectNext"`
+	FocusSearch        string `json:"focusSearch"`
+	ToggleRange        string `json:"toggleRange"`
+	CategoryPrev       string `json:"categoryPrev"`
+	CategoryNext       string `json:"categoryNext"`
+	CreateGroup        string `json:"createGroup"`
+	PinWindow          string `json:"pinWindow"`
+	ShowShortcuts      string `json:"showShortcuts"`
+	OpenPreference     string `json:"openPreference"`
+	CloseWindow        string `json:"closeWindow"`
+}
+
+// DefaultPanelShortcuts 返回与旧版硬编码一致的默认绑定。修饰键按平台取，
+// macOS 上沿用旧代码的命令键（Super）。
+func DefaultPanelShortcuts() PanelShortcuts {
+	mod := "Ctrl"
+	if runtime.GOOS == "darwin" {
+		mod = "Super"
+	}
+	return PanelShortcuts{
+		PasteSelected:      "Enter",
+		PasteSelectedPlain: mod + "+Enter",
+		PasteNth:           mod,
+		CopySelected:       mod + "+C",
+		OpenSelected:       mod + "+O",
+		NoteSelected:       mod + "+M",
+		FavoriteSelected:   mod + "+D",
+		PinSelected:        mod + "+T",
+		DeleteSelected:     mod + "+Backspace",
+		SelectPrev:         "Up",
+		SelectNext:         "Down",
+		FocusSearch:        mod + "+F",
+		ToggleRange:        mod + "+Q",
+		CategoryPrev:       "Left",
+		CategoryNext:       "Right",
+		CreateGroup:        mod + "+N",
+		PinWindow:          mod + "+P",
+		ShowShortcuts:      mod + "+K",
+		OpenPreference:     mod + "+,",
+		CloseWindow:        "Escape",
+	}
 }
 
 type ContentSettings struct {
@@ -163,6 +219,7 @@ func DefaultSettings() Settings {
 		Shortcuts: ShortcutSettings{
 			OpenClipboard:  "Alt+C",
 			OpenPreference: "Alt+X",
+			Panel:          DefaultPanelShortcuts(),
 		},
 		Clipboard: ClipboardSettings{
 			Capture: CaptureSettings{
