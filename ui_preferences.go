@@ -185,6 +185,21 @@ func (u *PreferencesUI) tabTitle() (string, string) {
 	}
 }
 
+// selectIndex 画一个文案下拉框，并把用户选中的文案映射回 options 下标。
+// 不能直接传 &options[idx] 给 ui.Select：它会把新文案写进切片，idx 不会变。
+func selectIndex(c *ui.Context, idx int, options []string) (int, bool) {
+	cur := options[idx]
+	if !ui.Select(c, &cur, options).Changed() {
+		return idx, false
+	}
+	for i, opt := range options {
+		if opt == cur {
+			return i, true
+		}
+	}
+	return idx, true
+}
+
 // ---------------------------------------------------------------- 各页
 
 func (u *PreferencesUI) generalTab(c *ui.Context) {
@@ -324,8 +339,7 @@ func (u *PreferencesUI) clipboardTab(c *ui.Context) {
 		}
 	}
 	settingRow(c, u.app.t("pref.autoPaste"), "", func() {
-		idx := autoIdx
-		if ui.Select(c, &autoLabels[idx], autoLabels).Changed() {
+		if idx, ok := selectIndex(c, autoIdx, autoLabels); ok {
 			u.app.updateSettings(func(st *Settings) { st.Clipboard.Content.AutoPaste = autoValues[idx] })
 		}
 	})
@@ -359,8 +373,7 @@ func (u *PreferencesUI) clipboardTab(c *ui.Context) {
 		lineIdx = 2
 	}
 	settingRow(c, u.app.t("pref.textMaxLines"), "", func() {
-		idx := lineIdx
-		if ui.Select(c, &lineLabels[idx], lineLabels).Changed() {
+		if idx, ok := selectIndex(c, lineIdx, lineLabels); ok {
 			lines := idx + 1
 			u.app.updateSettings(func(st *Settings) { st.Clipboard.Display.TextMaxLines = lines })
 		}
@@ -374,8 +387,7 @@ func (u *PreferencesUI) clipboardTab(c *ui.Context) {
 		}
 	}
 	settingRow(c, u.app.t("pref.imageMaxHeight"), "", func() {
-		idx := heightIdx
-		if ui.Select(c, &heightLabels[idx], heightLabels).Changed() {
+		if idx, ok := selectIndex(c, heightIdx, heightLabels); ok {
 			height := []int{120, 160, 200, 220, 280}[idx]
 			u.app.updateSettings(func(st *Settings) { st.Clipboard.Display.ImageMaxHeight = height })
 		}
@@ -389,8 +401,7 @@ func (u *PreferencesUI) clipboardTab(c *ui.Context) {
 		}
 	}
 	settingRow(c, u.app.t("pref.fileMaxCount"), "", func() {
-		idx := fileIdx
-		if ui.Select(c, &fileLabels[idx], fileLabels).Changed() {
+		if idx, ok := selectIndex(c, fileIdx, fileLabels); ok {
 			count := []int{1, 2, 3, 5, 10}[idx]
 			u.app.updateSettings(func(st *Settings) { st.Clipboard.Display.FileMaxCount = count })
 		}
@@ -415,8 +426,7 @@ func (u *PreferencesUI) clipboardTab(c *ui.Context) {
 		}
 	}
 	settingRow(c, u.app.t("pref.maxCount"), "", func() {
-		idx := countIdx
-		if ui.Select(c, &countLabels[idx], countLabels).Changed() {
+		if idx, ok := selectIndex(c, countIdx, countLabels); ok {
 			count := []int{100, 200, 500, 1000, 2000}[idx]
 			u.app.updateSettings(func(st *Settings) { st.Clipboard.History.MaxCount = count })
 		}
@@ -434,8 +444,7 @@ func (u *PreferencesUI) clipboardTab(c *ui.Context) {
 		retIdx = 3
 	}
 	settingRow(c, u.app.t("pref.retention"), "", func() {
-		idx := retIdx
-		if ui.Select(c, &retLabels[idx], retLabels).Changed() {
+		if idx, ok := selectIndex(c, retIdx, retLabels); ok {
 			days := []int{0, 7, 30, 90}[idx]
 			u.app.updateSettings(func(st *Settings) {
 				if days == 0 {

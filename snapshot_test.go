@@ -209,6 +209,42 @@ func TestShortcutRecorder(t *testing.T) {
 	}
 }
 
+func TestPreferencesSelectSavesSetting(t *testing.T) {
+	dir := t.TempDir()
+	settings, err := OpenSettings(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	app := &App{version: "test", dataDir: dir, settings: settings, store: store}
+	app.prefUI = newPreferencesUI(app)
+	tt := ui.NewTester(app.prefUI.view, 960, 600)
+
+	if err := tt.Click("剪贴板"); err != nil {
+		t.Fatalf("open clipboard tab: %v", err)
+	}
+	if got := settings.Get().Clipboard.Display.ImageMaxHeight; got != 220 {
+		t.Fatalf("default image max height = %d, want 220", got)
+	}
+	tt.Scroll(700, 300, 0, 400)
+	if err := tt.Click("220"); err != nil {
+		t.Fatalf("open image height select: %v", err)
+	}
+	if err := tt.Click("160"); err != nil {
+		t.Fatalf("choose image height: %v", err)
+	}
+	if got := settings.Get().Clipboard.Display.ImageMaxHeight; got != 160 {
+		t.Fatalf("image max height = %d, want 160", got)
+	}
+	if !tt.HasText("160") {
+		t.Fatalf("select should show 160, texts: %v", tt.Texts())
+	}
+}
+
 func TestSearchSettingsDefaults(t *testing.T) {
 	dir := t.TempDir()
 	settings, err := OpenSettings(dir)
