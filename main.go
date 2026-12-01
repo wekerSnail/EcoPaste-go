@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -129,14 +130,52 @@ func (a *App) ensureClipboardWindow() {
 		a.hideClipboard()
 	})
 	win.OnBlur(func() {
-		if !a.clipUI.pinned {
-			a.hideClipboard()
+		if a.clipUI.pinned {
+			setClipboardPassiveHooks(a.clipboardWin, a.hideClipboardOutside)
+			return
 		}
+		a.hideClipboard()
 	})
 	win.OnFocus(func() {
+		clearClipboardPassiveHooks()
 		a.clipUI.onFocus()
 	})
 	a.clipboardWin = win
+}
+
+const clipboardCursorGap = 12
+
+// clipboardPosition 计算剪贴板窗口左上角位置。跟随鼠标时出现在光标右侧，
+// 空间不足则放到左侧，仍越界则贴住工作区边缘。
+func clipboardPosition(cursor mygo.Point, width, height int, wa mygo.Rectangle, followMouse, centerY bool) (int, int) {
+	if followMouse {
+		x := cursor.X + clipboardCursorGap
+		if x+width > wa.X+wa.Width {
+			if left := cursor.X - clipboardCursorGap - width; left >= wa.X {
+				x = left
+			} else {
+				x = wa.X + wa.Width - width
+			}
+		}
+		if x < wa.X {
+			x = wa.X
+		}
+		y := cursor.Y
+		if y+height > wa.Y+wa.Height {
+			y = wa.Y + wa.Height - height
+		}
+		if y < wa.Y {
+			y = wa.Y
+		}
+		return x, y
+	}
+
+	x := wa.X + (wa.Width-width)/2
+	y := wa.Y + wa.Height - height - 8
+	if centerY {
+		y = wa.Y + (wa.Height-height)/2
+	}
+	return x, y
 }
 
 func (a *App) positionClipboard() {
@@ -144,14 +183,11 @@ func (a *App) positionClipboard() {
 	if win == nil {
 		return
 	}
-	d := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint())
 	width, height := win.Size()
-	wa := d.WorkArea
-	x := wa.X + (wa.Width-width)/2
-	y := wa.Y + wa.Height - height - 8
-	if a.settings.Get().Clipboard.Window.Position == "center" {
-		y = wa.Y + (wa.Height-height)/2
-	}
+	cursor := mygo.Screen.CursorScreenPoint()
+	wa := mygo.Screen.DisplayNearestPoint(cursor).WorkArea
+	s := a.settings.Get().Clipboard.Window
+	x, y := clipboardPosition(cursor, width, height, wa, s.FollowMouse, s.Position == "center")
 	win.SetPosition(x, y)
 }
 
@@ -161,20 +197,86 @@ func (a *App) showClipboard() {
 		a.hideClipboard()
 		return
 	}
+	search := a.settings.Get().Clipboard.Search
 	a.clipUI.prepareOpen()
 	a.positionClipboard()
-	a.clipboardWin.Show()
-	a.clipboardWin.Focus()
+	switch {
+	case !search.DefaultFocus:
+		a.showClipboardInactive()
+	case search.SkipFocusWhileEditing:
+		// 先以不激活方式显示，检测完前台是否在编辑再决定是否聚焦。
+		a.showClipboardInactive()
+		a.maybeFocusClipboardSearch()
+	default:
+		a.clipboardWin.Show()
+		a.clipboardWin.Focus()
+		clearClipboardPassiveHooks()
+		a.clipUI.focusSearch()
+	}
 	a.clipUI.afterShow()
+}
+
+// showClipboardInactive 显示窗口但不激活，并接管键盘导航与外部点击关闭。
+func (a *App) showClipboardInactive() {
+	a.clipboardWin.ShowInactive()
+	setClipboardPassiveHooks(a.clipboardWin, a.hideClipboardOutside)
+}
+
+// activateClipboard 把不激活显示的窗口升级为聚焦窗口并聚焦搜索框。钩子不在此
+// 撤销：激活失败时窗口仍需键盘导航，成功时 OnFocus 会撤销。
+func (a *App) activateClipboard() {
+	win := a.clipboardWin
+	if win == nil || win.IsDestroyed() || !win.IsVisible() || win.IsFocused() {
+		return
+	}
+	win.Focus()
+	a.clipUI.focusSearch()
+}
+
+// maybeFocusClipboardSearch 在前台未编辑文本时聚焦搜索框。原生编辑控件
+// 同步判断；现代应用（Electron/Chromium 等）走 UI Automation，异步且有
+// 超时，期间用户若已点击面板则不再抢焦点。
+func (a *App) maybeFocusClipboardSearch() {
+	if foregroundTextEditing() {
+		return
+	}
+	win := a.clipboardWin
+	go func() {
+		if foregroundUIAEditing() {
+			return
+		}
+		mygo.RunOnMain(func() {
+			if win != a.clipboardWin {
+				return
+			}
+			a.activateClipboard()
+		})
+	}()
 }
 
 func (a *App) hideClipboard() {
 	a.hidePreview()
+	clearClipboardPassiveHooks()
 	if a.clipboardWin == nil || !a.clipboardWin.IsVisible() {
 		return
 	}
 	a.clipUI.onHide()
 	a.clipboardWin.Hide()
+}
+
+// hideClipboardOutside 处理被动模式下点击窗口外的关闭。延迟复核一次，
+// 避免与托盘点击的显隐切换在同一次事件里相互抵消。
+func (a *App) hideClipboardOutside() {
+	go func() {
+		time.Sleep(60 * time.Millisecond)
+		mygo.RunOnMain(func() {
+			win := a.clipboardWin
+			if a.clipUI.pinned || win == nil || !win.IsVisible() || win.IsFocused() {
+				return
+			}
+			a.hideClipboard()
+		})
+	}()
 }
 
 // ---------------------------------------------------------------- 预览窗口

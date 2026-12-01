@@ -207,6 +207,57 @@ func TestShortcutRecorder(t *testing.T) {
 	}
 }
 
+func TestSearchSettingsDefaults(t *testing.T) {
+	dir := t.TempDir()
+	settings, err := OpenSettings(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	app := &App{version: "test", dataDir: dir, settings: settings, store: store}
+	app.clipUI = newClipboardUI(app)
+
+	search := settings.Get().Clipboard.Search
+	if !search.DefaultFocus || !search.ClearOnHide || !search.SkipFocusWhileEditing {
+		t.Fatalf("search defaults = %+v, want focus, clear on hide and skip focus while editing", search)
+	}
+
+	app.clipUI.query = "abc"
+	app.clipUI.onHide()
+	if app.clipUI.query != "" {
+		t.Fatalf("query = %q, want cleared on hide", app.clipUI.query)
+	}
+}
+
+func TestSearchFocusRequest(t *testing.T) {
+	dir := t.TempDir()
+	settings, err := OpenSettings(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	app := &App{version: "test", dataDir: dir, settings: settings, store: store}
+	app.clipUI = newClipboardUI(app)
+	app.clipUI.prepareOpen()
+
+	tt := ui.NewTester(app.clipUI.view, 360, 600)
+	app.clipUI.search.Focus()
+	tt.Frame()
+	tt.Type("hello")
+	tt.Frame()
+	if app.clipUI.query != "hello" {
+		t.Fatalf("query = %q, want text typed into the focused search field", app.clipUI.query)
+	}
+}
+
 func TestGroupAndNote(t *testing.T) {
 	dir := t.TempDir()
 	settings, err := OpenSettings(dir)

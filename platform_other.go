@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/egoist/mygo"
 )
 
 func platformName() string {
@@ -79,6 +81,17 @@ func isAutoStart() bool {
 
 // setWinVHook 在非 Windows 平台不接管 Win+V。
 func setWinVHook(enabled bool, toggle func()) {}
+
+// setClipboardPassiveHooks 在非 Windows 平台不需要被动钩子：窗口焦点由系统管理。
+func setClipboardPassiveHooks(win *mygo.Window, onOutsideClick func()) {}
+
+func clearClipboardPassiveHooks() {}
+
+// foregroundTextEditing 只在 Windows 上识别；其它平台不跳过聚焦。
+func foregroundTextEditing() bool { return false }
+
+// foregroundUIAEditing 只在 Windows 上使用 UI Automation；其它平台视为未编辑。
+func foregroundUIAEditing() bool { return false }
 
 func hideConsoleWindow() {}
 

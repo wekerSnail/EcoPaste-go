@@ -267,6 +267,7 @@ func (u *PreferencesUI) clipboardTab(c *ui.Context) {
 	history := s.Clipboard.History
 	search := s.Clipboard.Search
 	feedback := s.Clipboard.Feedback
+	winSettings := s.Clipboard.Window
 
 	sectionTitle(c, u.app.t("pref.capture"))
 	toggles := []struct {
@@ -395,6 +396,15 @@ func (u *PreferencesUI) clipboardTab(c *ui.Context) {
 		}
 	})
 
+	sectionTitle(c, u.app.t("pref.window"))
+
+	followMouse := winSettings.FollowMouse
+	settingRow(c, u.app.t("pref.followMouse"), "", func() {
+		if ui.Switch(c, &followMouse).Changed() {
+			u.app.updateSettings(func(st *Settings) { st.Clipboard.Window.FollowMouse = followMouse })
+		}
+	})
+
 	sectionTitle(c, u.app.t("pref.history"))
 
 	countLabels := []string{"100", "200", "500", "1000", "2000"}
@@ -445,6 +455,14 @@ func (u *PreferencesUI) clipboardTab(c *ui.Context) {
 			u.app.updateSettings(func(st *Settings) { st.Clipboard.Search.DefaultFocus = focus })
 		}
 	})
+	if platformName() == "windows" {
+		skipEditing := search.SkipFocusWhileEditing
+		settingRow(c, u.app.t("pref.search.skipEditingFocus"), "", func() {
+			if ui.Switch(c, &skipEditing).Changed() {
+				u.app.updateSettings(func(st *Settings) { st.Clipboard.Search.SkipFocusWhileEditing = skipEditing })
+			}
+		})
+	}
 	clear := search.ClearOnHide
 	settingRow(c, u.app.t("pref.search.clearOnHide"), "", func() {
 		if ui.Switch(c, &clear).Changed() {

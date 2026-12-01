@@ -206,13 +206,22 @@ func (a *ClipboardUI) prepareOpen() {
 	}
 }
 
+// focusSearch 聚焦搜索框；窗口取到焦点后再确认一次，避免激活时序丢焦点。
+func (a *ClipboardUI) focusSearch() {
+	a.search.Focus()
+	go func() {
+		time.Sleep(80 * time.Millisecond)
+		mygo.RunOnMain(func() {
+			win := a.app.clipboardWin
+			if win == nil || win.IsDestroyed() || !win.IsFocused() {
+				return
+			}
+			a.search.Focus()
+		})
+	}()
+}
+
 func (a *ClipboardUI) afterShow() {
-	if a.app.settings.Get().Clipboard.Search.DefaultFocus {
-		go func() {
-			time.Sleep(80 * time.Millisecond)
-			mygo.RunOnMain(func() { a.search.Focus() })
-		}()
-	}
 	if a.app.settings.Get().Clipboard.Window.ScrollToTopOnOpen {
 		a.list.ScrollTo(0, ui.Start)
 	}

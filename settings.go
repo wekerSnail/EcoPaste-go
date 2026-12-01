@@ -98,12 +98,14 @@ type HistorySettings struct {
 }
 
 type SearchSettings struct {
-	DefaultFocus bool `json:"defaultFocus"`
-	ClearOnHide  bool `json:"clearOnHide"`
+	DefaultFocus          bool `json:"defaultFocus"`
+	SkipFocusWhileEditing bool `json:"skipFocusWhileEditing"`
+	ClearOnHide           bool `json:"clearOnHide"`
 }
 
 type WindowSettings struct {
 	Position          string `json:"position"`
+	FollowMouse       bool   `json:"followMouse"`
 	ScrollToTopOnOpen bool   `json:"scrollToTopOnOpen"`
 }
 
@@ -198,11 +200,13 @@ func DefaultSettings() Settings {
 				CleanupIntervalHours: 24,
 			},
 			Search: SearchSettings{
-				DefaultFocus: false,
-				ClearOnHide:  false,
+				DefaultFocus:          true,
+				SkipFocusWhileEditing: true,
+				ClearOnHide:           true,
 			},
 			Window: WindowSettings{
 				Position:          "followCursor",
+				FollowMouse:       true,
 				ScrollToTopOnOpen: true,
 			},
 			Preview: PreviewSettings{
