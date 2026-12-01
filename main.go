@@ -33,6 +33,8 @@ type App struct {
 	previewWin    *mygo.Window
 	onboardingWin *mygo.Window
 	tray          *mygo.Tray
+	trayMenuWin   *mygo.Window
+	trayMenuUI    *TrayMenuUI
 	previewUI     *PreviewUI
 	onboardingUI  *OnboardingUI
 
@@ -312,7 +314,6 @@ func (a *App) setupTray() {
 		Icon:           trayPNG,
 		IconIsTemplate: false,
 		ToolTip:        fmt.Sprintf("%s v%s", appDisplayName, a.version),
-		Menu:           a.buildTrayMenu(),
 	})
 	if err != nil {
 		log.Println("tray:", err)
@@ -322,49 +323,83 @@ func (a *App) setupTray() {
 	tray.OnClick(func() {
 		a.showClipboard()
 	})
+	tray.OnRightClick(func() {
+		a.showTrayMenu()
+	})
 }
 
-// buildTrayMenu 按当前语言与监听状态构建托盘菜单。
-func (a *App) buildTrayMenu() *mygo.Menu {
-	s := a.settings.Get()
-	openItem := &mygo.MenuItem{
-		Label: a.t("shortcut.openClipboard"),
-		Click: func(*mygo.MenuItem, *mygo.Window) { a.showClipboard() },
+// ensureTrayMenuWindow 创建托盘菜单窗口：菜单自绘，失焦（点击别处）即关闭，
+// 不走 Win32 原生菜单的模态循环，因此不会阻塞其他界面。
+func (a *App) ensureTrayMenuWindow() *mygo.Window {
+	if a.trayMenuWin != nil && !a.trayMenuWin.IsDestroyed() {
+		return a.trayMenuWin
 	}
-	if s.Shortcuts.OpenClipboard != "" {
-		openItem.Accelerator = s.Shortcuts.OpenClipboard
-	}
-	prefItem := &mygo.MenuItem{
-		Label: a.t("settings"),
-		Click: func(*mygo.MenuItem, *mygo.Window) { a.showPreferences() },
-	}
-	if s.Shortcuts.OpenPreference != "" {
-		prefItem.Accelerator = s.Shortcuts.OpenPreference
-	}
-
-	pauseLabel := a.t("tray.pause")
-	if a.clip.Paused() {
-		pauseLabel = a.t("tray.resume")
-	}
-
-	return mygo.NewMenu([]*mygo.MenuItem{
-		openItem,
-		prefItem,
-		mygo.Separator(),
-		{Label: pauseLabel, Click: func(*mygo.MenuItem, *mygo.Window) {
-			a.clip.SetPaused(!a.clip.Paused())
-			if a.tray != nil {
-				a.tray.SetMenu(a.buildTrayMenu())
-			}
-		}},
-		{Label: a.t("tray.openSource"), Click: func(*mygo.MenuItem, *mygo.Window) {
-			_ = mygo.Shell.OpenExternal(projectURL)
-		}},
-		{Label: fmt.Sprintf("%s v%s", a.t("tray.version"), a.version), Disabled: true},
-		mygo.Separator(),
-		{Label: a.t("tray.relaunch"), Click: func(*mygo.MenuItem, *mygo.Window) { a.relaunch() }},
-		{Label: a.t("tray.exit"), Click: func(*mygo.MenuItem, *mygo.Window) { a.quit() }},
+	a.trayMenuWin = mygo.NewWindow(mygo.WindowOptions{
+		Title:             appDisplayName,
+		Width:             trayMenuWidth,
+		Height:            trayMenuHeight(a.trayMenuUI.entries),
+		Hidden:            true,
+		Frameless:         true,
+		Transparent:       true,
+		AlwaysOnTop:       true,
+		SkipTaskbar:       true,
+		CornerRadius:      10,
+		DisableResize:     true,
+		DisableMaximize:   true,
+		DisableMinimize:   true,
+		DisableFullScreen: true,
+		Content:           ui.View(a.trayMenuUI.view),
 	})
+	a.trayMenuWin.OnBlur(func() {
+		a.hideTrayMenu()
+	})
+	a.trayMenuWin.OnClose(func(e *mygo.CloseEvent) {
+		if a.quitting {
+			return
+		}
+		e.PreventDefault()
+		a.hideTrayMenu()
+	})
+	return a.trayMenuWin
+}
+
+func (a *App) showTrayMenu() {
+	a.trayMenuUI.prepare()
+	win := a.ensureTrayMenuWindow()
+	h := trayMenuHeight(a.trayMenuUI.entries)
+
+	pt := mygo.Screen.CursorScreenPoint()
+	d := mygo.Screen.DisplayNearestPoint(pt)
+	wa := d.WorkArea
+
+	// 托盘通常贴着屏幕边缘，菜单向上、向左展开并保持在工作区内。
+	x := int(pt.X) - trayMenuWidth + 12
+	y := int(pt.Y) - h - 12
+	if x+trayMenuWidth > wa.X+wa.Width-4 {
+		x = wa.X + wa.Width - trayMenuWidth - 4
+	}
+	if x < wa.X+4 {
+		x = wa.X + 4
+	}
+	if y < wa.Y+4 {
+		y = int(pt.Y) + 12
+	}
+	if y+h > wa.Y+wa.Height-4 {
+		y = wa.Y + wa.Height - h - 4
+	}
+
+	win.SetSize(trayMenuWidth, h)
+	win.SetPosition(x, y)
+	win.Invalidate()
+	win.Show()
+	win.Focus()
+}
+
+func (a *App) hideTrayMenu() {
+	if a.trayMenuWin == nil || a.trayMenuWin.IsDestroyed() || !a.trayMenuWin.IsVisible() {
+		return
+	}
+	a.trayMenuWin.Hide()
 }
 
 // quit 允许窗口关闭并结束应用；托盘退出与重启都走这里。
@@ -379,7 +414,7 @@ func (a *App) quit() {
 		a.tray.Destroy()
 		a.tray = nil
 	}
-	for _, w := range []*mygo.Window{a.previewWin, a.prefWin, a.onboardingWin, a.clipboardWin} {
+	for _, w := range []*mygo.Window{a.trayMenuWin, a.previewWin, a.prefWin, a.onboardingWin, a.clipboardWin} {
 		if w != nil && !w.IsDestroyed() {
 			w.Destroy()
 		}
@@ -447,6 +482,7 @@ func main() {
 	a.clipUI = newClipboardUI(a)
 	a.prefUI = newPreferencesUI(a)
 	a.previewUI = newPreviewUI(a)
+	a.trayMenuUI = newTrayMenuUI(a)
 	a.onboardingUI = newOnboardingUI(a)
 	a.clip = NewClipboardService(store, settings)
 

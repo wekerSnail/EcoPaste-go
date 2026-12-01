@@ -137,10 +137,20 @@ func TestSnapshots(t *testing.T) {
 		savePNG(t, tab.file, pt)
 	}
 
+	// 托盘菜单。
+	app.clip = NewClipboardService(store, settings)
+	app.trayMenuUI = newTrayMenuUI(app)
+	app.trayMenuUI.prepare()
+	menuTester := ui.NewTester(app.trayMenuUI.view, trayMenuWidth, trayMenuHeight(app.trayMenuUI.entries))
+	savePNG(t, "snap-tray-menu.png", menuTester)
+
 	// 英文界面。
 	settings.Update(func(s *Settings) { s.Appearance.Language = LangEnUS })
 	et := ui.NewTester(app.clipUI.view, 360, 600)
 	savePNG(t, "snap-clipboard-en.png", et)
+	app.trayMenuUI.prepare()
+	menuEn := ui.NewTester(app.trayMenuUI.view, trayMenuWidth, trayMenuHeight(app.trayMenuUI.entries))
+	savePNG(t, "snap-tray-menu-en.png", menuEn)
 }
 
 func TestShortcutRecorder(t *testing.T) {
