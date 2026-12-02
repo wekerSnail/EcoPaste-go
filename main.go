@@ -16,7 +16,18 @@ const (
 	appVersion     = "1.2.0"
 	appDisplayName = "EcoPaste Go"
 	projectURL     = "https://github.com/wekerSnail/EcoPaste-go"
+	// silentFlag 由开机启动项传入，表示启动后不弹出剪贴板面板。
+	silentFlag = "--silent"
 )
+
+func hasArg(args []string, want string) bool {
+	for _, a := range args {
+		if a == want {
+			return true
+		}
+	}
+	return false
+}
 
 // App 持有应用级状态：存储、设置、窗口与系统集成。
 type App struct {
@@ -577,9 +588,11 @@ func main() {
 	}
 	mygo.App.OnSecondInstance(func(args []string, workingDir string) {
 		a := currentApp
-		if a != nil {
-			mygo.RunOnMain(a.showClipboard)
+		// 开机启动项触发的第二实例保持静默，不弹出面板。
+		if a == nil || hasArg(args, silentFlag) {
+			return
 		}
+		mygo.RunOnMain(a.showClipboard)
 	})
 
 	dataDir, err := os.UserConfigDir()
@@ -621,11 +634,17 @@ func main() {
 		a.setupTray()
 		a.registerShortcuts()
 		a.syncWinV()
+		if a.settings.Get().General.AutoStart {
+			// 刷新启动项，让旧版本写入的条目也带上 --silent。
+			if err := setAutoStart(true); err != nil {
+				log.Println("autostart:", err)
+			}
+		}
 		a.store.Cleanup(a.settings.Get())
 		a.clip.Start(a.clipUI.handleInsert)
 		if !a.settings.Get().Onboarding.Completed {
 			a.showOnboarding()
-		} else {
+		} else if !hasArg(os.Args[1:], silentFlag) {
 			a.showClipboard()
 		}
 	})

@@ -124,7 +124,7 @@ func sendPasteKeystroke() {
 const autoRunKey = `Software\Microsoft\Windows\CurrentVersion\Run`
 const autoRunValue = "EcoPaste Go"
 
-// setAutoStart 写入/删除开机启动注册表项。
+// setAutoStart 写入/删除开机启动注册表项。启动项带 --silent，登录后后台运行。
 func setAutoStart(enabled bool) error {
 	k, err := registry.OpenKey(registry.CURRENT_USER, autoRunKey, registry.SET_VALUE)
 	if err != nil {
@@ -138,7 +138,11 @@ func setAutoStart(enabled bool) error {
 	if err != nil {
 		return err
 	}
-	return k.SetStringValue(autoRunValue, `"`+exe+`"`)
+	want := `"` + exe + `" ` + silentFlag
+	if cur, _, err := k.GetStringValue(autoRunValue); err == nil && cur == want {
+		return nil
+	}
+	return k.SetStringValue(autoRunValue, want)
 }
 
 // isAutoStart 查询注册表中的开机启动状态。

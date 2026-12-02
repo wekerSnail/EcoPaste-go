@@ -63,11 +63,14 @@ func setAutoStart(enabled bool) error {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>com.ecopaste.desktop</string>
-<key>ProgramArguments</key><array><string>` + exe + `</string></array>
+<key>ProgramArguments</key><array><string>` + exe + `</string><string>` + silentFlag + `</string></array>
 <key>RunAtLoad</key><true/>
 </dict></plist>`
 	if err := os.MkdirAll(filepath.Dir(plist), 0o755); err != nil {
 		return err
+	}
+	if cur, err := os.ReadFile(plist); err == nil && string(cur) == content {
+		return nil
 	}
 	if err := os.WriteFile(plist, []byte(content), 0o644); err != nil {
 		return err
