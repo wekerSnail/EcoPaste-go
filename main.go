@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	appVersion     = "1.2.0"
+	appVersion     = "1.2.1"
 	appDisplayName = "EcoPaste Go"
 	projectURL     = "https://github.com/wekerSnail/EcoPaste-go"
 	// silentFlag 由开机启动项传入，表示启动后不弹出剪贴板面板。
