@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -587,6 +588,46 @@ func (s *Store) ClearItems(deleteFavorites, deletePinned bool) (int, error) {
 	return len(victims), nil
 }
 
+// cleanupVictim 是一条待删除记录的最小信息。
+type cleanupVictim struct{ id, kind, content string }
+
+// deleteVictims 批量删除记录，并移除对应图片文件。
+func (s *Store) deleteVictims(victims []cleanupVictim) int {
+	for _, v := range victims {
+		_, _ = s.db.Exec(`DELETE FROM clipboard_items WHERE id = ?`, v.id)
+		if v.kind == string(KindImage) {
+			_ = os.Remove(filepath.Join(s.ImagesDir(), v.content))
+		}
+	}
+	return len(victims)
+}
+
+func scanVictims(rows *sql.Rows) []cleanupVictim {
+	var victims []cleanupVictim
+	for rows.Next() {
+		var v cleanupVictim
+		if rows.Scan(&v.id, &v.kind, &v.content) == nil {
+			victims = append(victims, v)
+		}
+	}
+	return victims
+}
+
+// DeleteByKind 删除某一类型的记录；keepProtected 时保留收藏与置顶。返回删除条数。
+func (s *Store) DeleteByKind(kind Kind, keepProtected bool) (int, error) {
+	query := `SELECT id, kind, content FROM clipboard_items WHERE kind = ?`
+	if keepProtected {
+		query += ` AND is_favorite = 0 AND is_pinned = 0`
+	}
+	rows, err := s.db.Query(query, string(kind))
+	if err != nil {
+		return 0, err
+	}
+	victims := scanVictims(rows)
+	rows.Close()
+	return s.deleteVictims(victims), nil
+}
+
 // Cleanup 按保留策略清理历史，返回删除条数。
 func (s *Store) Cleanup(settings Settings) int {
 	removed := 0
@@ -596,22 +637,9 @@ func (s *Store) Cleanup(settings Settings) int {
 		rows, err := s.db.Query(`SELECT id, kind, content FROM clipboard_items
 			WHERE is_favorite = 0 AND is_pinned = 0 AND updated_at < ?`, cutoff.UTC().Format(time.RFC3339Nano))
 		if err == nil {
-			type victim struct{ id, kind, content string }
-			var victims []victim
-			for rows.Next() {
-				var v victim
-				if rows.Scan(&v.id, &v.kind, &v.content) == nil {
-					victims = append(victims, v)
-				}
-			}
+			victims := scanVictims(rows)
 			rows.Close()
-			for _, v := range victims {
-				_, _ = s.db.Exec(`DELETE FROM clipboard_items WHERE id = ?`, v.id)
-				if v.kind == string(KindImage) {
-					_ = os.Remove(filepath.Join(s.ImagesDir(), v.content))
-				}
-				removed++
-			}
+			removed += s.deleteVictims(victims)
 		}
 	}
 	if h.MaxCount > 0 {
@@ -619,25 +647,87 @@ func (s *Store) Cleanup(settings Settings) int {
 			WHERE is_favorite = 0 AND is_pinned = 0
 			ORDER BY updated_at DESC LIMIT -1 OFFSET ?`, h.MaxCount)
 		if err == nil {
-			type victim struct{ id, kind, content string }
-			var victims []victim
-			for rows.Next() {
-				var v victim
-				if rows.Scan(&v.id, &v.kind, &v.content) == nil {
-					victims = append(victims, v)
-				}
-			}
+			victims := scanVictims(rows)
 			rows.Close()
-			for _, v := range victims {
-				_, _ = s.db.Exec(`DELETE FROM clipboard_items WHERE id = ?`, v.id)
-				if v.kind == string(KindImage) {
-					_ = os.Remove(filepath.Join(s.ImagesDir(), v.content))
-				}
-				removed++
-			}
+			removed += s.deleteVictims(victims)
 		}
 	}
+	removed += s.cleanupMaxStorage(h.MaxStorageMB)
 	return removed
+}
+
+// logicalSizeExpr 是单条记录在本地的内容字节数：文本按 UTF-8 字节，
+// 图片按 PNG 大小，文件只算路径 JSON，另加该条保存的原始格式 BLOB。
+const logicalSizeExpr = `(CASE kind
+	WHEN 'text' THEN LENGTH(CAST(content AS BLOB))
+	WHEN 'image' THEN COALESCE(size, 0)
+	ELSE LENGTH(CAST(content AS BLOB))
+END + (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM clipboard_item_formats f
+	WHERE f.item_id = clipboard_items.id))`
+
+// cleanupMaxStorage 在总内容超过容量上限时，从最旧的非收藏/置顶记录开始删除。
+func (s *Store) cleanupMaxStorage(maxMB int) int {
+	if maxMB <= 0 {
+		return 0
+	}
+	limit := int64(maxMB) * 1024 * 1024
+	var total int64
+	if err := s.db.QueryRow(`SELECT COALESCE(SUM(` + logicalSizeExpr + `), 0) FROM clipboard_items`).Scan(&total); err != nil {
+		return 0
+	}
+	if total <= limit {
+		return 0
+	}
+	rows, err := s.db.Query(`SELECT id, kind, content, ` + logicalSizeExpr + ` FROM clipboard_items
+		WHERE is_favorite = 0 AND is_pinned = 0 ORDER BY updated_at ASC`)
+	if err != nil {
+		return 0
+	}
+	var victims []cleanupVictim
+	for rows.Next() {
+		var v cleanupVictim
+		var size int64
+		if rows.Scan(&v.id, &v.kind, &v.content, &size) != nil {
+			continue
+		}
+		if total <= limit {
+			break
+		}
+		total -= size
+		victims = append(victims, v)
+	}
+	rows.Close()
+	return s.deleteVictims(victims)
+}
+
+// Vacuum 压缩数据库并截断 WAL，返回压缩前后主库与 WAL 的字节数。
+func (s *Store) Vacuum() (int64, int64, error) {
+	size := func() int64 {
+		var n int64
+		if fi, err := os.Stat(s.DBPath()); err == nil {
+			n += fi.Size()
+		}
+		if fi, err := os.Stat(s.DBPath() + "-wal"); err == nil {
+			n += fi.Size()
+		}
+		return n
+	}
+	before := size()
+	if err := s.checkpointWAL(); err != nil {
+		return before, before, err
+	}
+	if _, err := s.db.Exec(`VACUUM`); err != nil {
+		return before, before, err
+	}
+	if err := s.checkpointWAL(); err != nil {
+		return before, before, err
+	}
+	return before, size(), nil
+}
+
+func (s *Store) checkpointWAL() error {
+	var busy, logFrames, checkpointed int
+	return s.db.QueryRow(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logFrames, &checkpointed)
 }
 
 func retentionDuration(value int, unit string) time.Duration {
@@ -770,10 +860,28 @@ func (s *Store) DeleteGroup(id string) error {
 
 // StorageUsage 统计数据占用。
 type StorageUsage struct {
-	TotalBytes     int64 `json:"totalBytes"`
-	DatabaseBytes  int64 `json:"databaseBytes"`
-	ResourcesBytes int64 `json:"resourcesBytes"`
-	SettingsBytes  int64 `json:"settingsBytes"`
+	// 物理占用：按磁盘文件划分，各项之和等于 TotalBytes。
+	TotalBytes       int64 `json:"totalBytes"`
+	DatabaseBytes    int64 `json:"databaseBytes"`    // ecopaste.db 主文件
+	DatabaseWALBytes int64 `json:"databaseWalBytes"` // ecopaste.db-wal
+	DatabaseSHMBytes int64 `json:"databaseShmBytes"` // ecopaste.db-shm
+	TempBytes        int64 `json:"tempBytes"`        // 其它 ecopaste.db-*，如遗留的 -journal
+	ResourcesBytes   int64 `json:"resourcesBytes"`   // images/ 目录
+	ResourcesFiles   int   `json:"resourcesFiles"`
+	SettingsBytes    int64 `json:"settingsBytes"` // settings.json
+
+	// 逻辑内容构成：来自数据库聚合，不参与 TotalBytes。
+	TextCount    int   `json:"textCount"`
+	TextBytes    int64 `json:"textBytes"` // content 实际字节（含 html/rtf 子类型）
+	ImageCount   int   `json:"imageCount"`
+	ImageBytes   int64 `json:"imageBytes"` // size 列，即 PNG 字节，与 ResourcesBytes 近似
+	FilesCount   int   `json:"filesCount"`
+	FilesBytes   int64 `json:"filesBytes"`   // 外部原文件大小之和，不占应用目录
+	FormatsCount int   `json:"formatsCount"` // clipboard_item_formats 行数
+	FormatsBytes int64 `json:"formatsBytes"` // BLOB 字节，已包含在 DatabaseBytes 内
+
+	// Incomplete 表示有文件或查询读失败，数字可能不完整。
+	Incomplete bool `json:"incomplete"`
 }
 
 // Usage 计算存储占用。
@@ -781,20 +889,101 @@ func (s *Store) Usage(settingsPath string) StorageUsage {
 	var u StorageUsage
 	if fi, err := os.Stat(s.DBPath()); err == nil {
 		u.DatabaseBytes = fi.Size()
+	} else {
+		u.Incomplete = true
 	}
-	_ = filepath.WalkDir(s.ImagesDir(), func(path string, d os.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
-			if fi, err := d.Info(); err == nil {
-				u.ResourcesBytes += fi.Size()
+
+	// WAL 模式下的 -wal/-shm，以及可能遗留的 -journal，一次目录枚举全部拿到。
+	if entries, err := os.ReadDir(s.dir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasPrefix(e.Name(), "ecopaste.db-") {
+				continue
+			}
+			fi, err := e.Info()
+			if err != nil {
+				continue
+			}
+			switch strings.TrimPrefix(e.Name(), "ecopaste.db-") {
+			case "wal":
+				u.DatabaseWALBytes = fi.Size()
+			case "shm":
+				u.DatabaseSHMBytes = fi.Size()
+			default:
+				u.TempBytes += fi.Size()
 			}
 		}
-		return nil
-	})
+	} else {
+		u.Incomplete = true
+	}
+
+	// images/ 只有一层文件，ReadDir 比 WalkDir 便宜。
+	if entries, err := os.ReadDir(s.ImagesDir()); err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			if fi, err := e.Info(); err == nil {
+				u.ResourcesBytes += fi.Size()
+				u.ResourcesFiles++
+			}
+		}
+	} else {
+		u.Incomplete = true
+	}
+
 	if fi, err := os.Stat(settingsPath); err == nil {
 		u.SettingsBytes = fi.Size()
 	}
-	u.TotalBytes = u.DatabaseBytes + u.ResourcesBytes + u.SettingsBytes
+
+	if err := s.usageByKind(&u); err != nil {
+		log.Println("usage by kind:", err)
+		u.Incomplete = true
+	}
+	if err := s.usageFormats(&u); err != nil {
+		log.Println("usage formats:", err)
+		u.Incomplete = true
+	}
+
+	u.TotalBytes = u.DatabaseBytes + u.DatabaseWALBytes + u.DatabaseSHMBytes + u.TempBytes +
+		u.ResourcesBytes + u.SettingsBytes
 	return u
+}
+
+// usageByKind 累加各类型的条数与内容字节。
+func (s *Store) usageByKind(u *StorageUsage) error {
+	rows, err := s.db.Query(`
+SELECT kind, COUNT(*),
+       COALESCE(SUM(CASE WHEN kind = 'text' THEN LENGTH(CAST(content AS BLOB))
+                         ELSE COALESCE(size, 0) END), 0)
+FROM clipboard_items GROUP BY kind`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind string
+		var n int
+		var b int64
+		if err := rows.Scan(&kind, &n, &b); err != nil {
+			return err
+		}
+		switch Kind(kind) {
+		case KindText:
+			u.TextCount, u.TextBytes = n, b
+		case KindImage:
+			u.ImageCount, u.ImageBytes = n, b
+		case KindFiles:
+			u.FilesCount, u.FilesBytes = n, b
+		}
+	}
+	return rows.Err()
+}
+
+// usageFormats 统计原始格式（formats BLOB）的行数与字节数。
+func (s *Store) usageFormats(u *StorageUsage) error {
+	return s.db.QueryRow(
+		`SELECT COUNT(*), COALESCE(SUM(LENGTH(data)), 0) FROM clipboard_item_formats`).
+		Scan(&u.FormatsCount, &u.FormatsBytes)
 }
 
 func boolInt(v bool) int {

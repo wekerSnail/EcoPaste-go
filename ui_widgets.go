@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+
 	"github.com/egoist/mygo/ui"
 )
 
@@ -105,3 +107,30 @@ func settingRow(c *ui.Context, title, desc string, control func()) {
 	})
 	ui.Box(c).FillWidth().Height(1).Background(t.Border)
 }
+
+// formatBytes 把字节数格式化为 B / KB / MB / GB。
+func formatBytes(n int64) string {
+	switch {
+	case n < 1024:
+		return fmt.Sprintf("%d B", n)
+	case n < 1024*1024:
+		return fmt.Sprintf("%.1f KB", float64(n)/1024)
+	case n < 1024*1024*1024:
+		return fmt.Sprintf("%.1f MB", float64(n)/1024/1024)
+	default:
+		return fmt.Sprintf("%.2f GB", float64(n)/1024/1024/1024)
+	}
+}
+
+// statRow 是存储明细的一行：标题 + 补充说明，右侧数值（value 为空则不画）。
+func statRow(c *ui.Context, title, desc, value string) {
+	t := c.Theme()
+	settingRow(c, title, desc, func() {
+		if value != "" {
+			ui.Text(c, value).FontSize(13).TextColor(t.TextMuted).SingleLine()
+		}
+	})
+}
+
+// storagePalette 是存储分布环形图的配色，顺序与物理占用图例一致。
+var storagePalette = []ui.Color{ui.Hex("#3b82f6"), ui.Hex("#f59e0b"), ui.Hex("#10b981"), ui.Hex("#94a3b8")}

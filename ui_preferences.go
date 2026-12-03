@@ -2,11 +2,13 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/chart"
 )
 
 // 录制项编号：全局快捷键用 1、2，面板快捷键从 panelRecordBase 起。
@@ -14,6 +16,9 @@ const (
 	recOpenClipboard  = 1
 	recOpenPreference = 2
 )
+
+// usageTTL 是存储占用的重算间隔，避免滚动、悬停等高频重绘时反复扫描目录。
+const usageTTL = 3 * time.Second
 
 // PreferencesUI 是偏好设置窗口。
 type PreferencesUI struct {
@@ -25,9 +30,11 @@ type PreferencesUI struct {
 	recording int
 	recordMsg string
 
-	usage StorageUsage
+	usage   StorageUsage
+	usageAt time.Time
 
 	backupBusy bool
+	maintBusy  bool
 
 	message    string
 	messageBad bool
@@ -44,7 +51,7 @@ func newPreferencesUI(a *App) *PreferencesUI {
 func (u *PreferencesUI) view(c *ui.Context) {
 	t, _ := u.app.theme()
 	c.SetTheme(t)
-	u.reloadUsage()
+	u.reloadUsage(false)
 
 	bg := ui.Hex("#f5f5f5")
 	if t.Dark {
@@ -57,11 +64,18 @@ func (u *PreferencesUI) view(c *ui.Context) {
 	})
 }
 
-func (u *PreferencesUI) reloadUsage() {
-	if u.usage == (StorageUsage{}) {
-		u.usage = u.app.store.Usage(u.app.dataDir + "/settings.json")
+// reloadUsage 按需重算存储占用：force 为真或距上次统计超过 usageTTL 才动手，
+// 避免滚动、悬停等高频重绘时反复扫描图片目录与数据库。
+func (u *PreferencesUI) reloadUsage(force bool) {
+	if !force && !u.usageAt.IsZero() && time.Since(u.usageAt) < usageTTL {
+		return
 	}
+	u.usage = u.app.store.Usage(filepath.Join(u.app.dataDir, "settings.json"))
+	u.usageAt = time.Now()
 }
+
+// invalidateUsage 让下一次重绘重新统计，供重新打开设置窗口等外部场景调用。
+func (u *PreferencesUI) invalidateUsage() { u.usageAt = time.Time{} }
 
 func (u *PreferencesUI) sidebar(c *ui.Context) {
 	t := c.Theme()
@@ -119,7 +133,7 @@ func (u *PreferencesUI) sidebar(c *ui.Context) {
 				u.scrolls[i] = ui.ScrollState{}
 				u.message = ""
 				if i == 4 {
-					u.usage = u.app.store.Usage(u.app.dataDir + "/settings.json")
+					u.reloadUsage(true)
 				}
 			}
 		}
@@ -127,7 +141,7 @@ func (u *PreferencesUI) sidebar(c *ui.Context) {
 		ui.Box(c).Grow(1)
 
 		// 底部：存储占用摘要
-		ui.Textf(c, "%s %.1f MB", u.app.t("pref.storage.usage"), float64(u.usage.TotalBytes)/1024/1024).
+		ui.Textf(c, "%s %s", u.app.t("pref.storage.usage"), formatBytes(u.usage.TotalBytes)).
 			FontSize(11).TextColor(t.TextMuted)
 		_ = s
 	})
@@ -760,6 +774,8 @@ func (u *PreferencesUI) clearShortcut(which int) {
 
 func (u *PreferencesUI) storageTab(c *ui.Context) {
 	t := c.Theme()
+	us := u.usage
+
 	settingRow(c, u.app.t("pref.storage.location"), u.app.dataDir, func() {
 		if ui.Button(c, u.app.t("pref.storage.open")).Clicked() {
 			_ = mygo.Shell.OpenPath(u.app.dataDir)
@@ -767,18 +783,69 @@ func (u *PreferencesUI) storageTab(c *ui.Context) {
 	})
 
 	settingRow(c, u.app.t("pref.storage.usage"), "", func() {
-		ui.Textf(c, "%.1f MB", float64(u.usage.TotalBytes)/1024/1024).FontSize(13).TextColor(t.TextMuted)
+		ui.Text(c, formatBytes(us.TotalBytes)).FontSize(13).TextColor(t.TextMuted)
 	})
 
-	ui.Row(c).Padding(12, 0).Gap(8).Children(func() {
-		if ui.Button(c, u.app.t("pref.storage.clean")).Clicked() {
-			removed, bytes := u.app.store.RemoveOrphanImages()
-			u.usage = u.app.store.Usage(u.app.dataDir + "/settings.json")
-			u.message = fmt.Sprintf("%s (%d, %.1f MB)", u.app.t("pref.storage.cleaned"), removed, float64(bytes)/1024/1024)
-			u.messageBad = false
-			u.messageAt = time.Now().Add(3 * time.Second)
+	sectionTitle(c, u.app.t("pref.storage.breakdown"))
+	u.storageBreakdown(c)
+
+	sectionTitle(c, u.app.t("pref.storage.composition"))
+	statRow(c, u.app.t("pref.capture.text"),
+		fmt.Sprintf(u.app.t("pref.storage.count"), us.TextCount), formatBytes(us.TextBytes))
+	statRow(c, u.app.t("pref.capture.image"),
+		fmt.Sprintf(u.app.t("pref.storage.imageNote"), us.ImageCount), formatBytes(us.ImageBytes))
+	statRow(c, u.app.t("pref.capture.files"),
+		fmt.Sprintf(u.app.t("pref.storage.filesNote"), us.FilesCount, formatBytes(us.FilesBytes)), "")
+	statRow(c, u.app.t("pref.storage.formats"),
+		fmt.Sprintf(u.app.t("pref.storage.formats.desc"), us.FormatsCount), formatBytes(us.FormatsBytes))
+	if us.Incomplete {
+		ui.Text(c, u.app.t("pref.storage.partial")).FontSize(11).TextColor(t.TextMuted).Padding(12, 6, 12, 0)
+	}
+
+	sectionTitle(c, u.app.t("pref.storage.cleanSection"))
+	settingRow(c, u.app.t("pref.storage.clean"), "", func() {
+		if ui.Button(c, u.app.t("pref.storage.cleanKind")).Clicked() {
+			u.cleanOrphanImages()
 		}
 	})
+	u.cleanupKindRow(c, KindText, "pref.capture.text", us.TextCount)
+	u.cleanupKindRow(c, KindImage, "pref.capture.image", us.ImageCount)
+	u.cleanupKindRow(c, KindFiles, "pref.capture.files", us.FilesCount)
+	settingRow(c, u.app.t("pref.storage.vacuum"), u.app.t("pref.storage.vacuum.desc"), func() {
+		if ui.Button(c, u.app.t("pref.storage.vacuum.action")).Clicked() {
+			u.vacuumDatabase()
+		}
+	})
+	if u.maintBusy {
+		ui.Text(c, u.app.t("pref.storage.busy")).FontSize(12).TextColor(t.TextMuted).Padding(12, 0, 0, 0)
+	}
+
+	sectionTitle(c, u.app.t("pref.storage.maxSize"))
+	history := u.app.settings.Get().Clipboard.History
+	limits := []int{0, 100, 200, 500, 1000, 2000}
+	limitLabels := []string{
+		u.app.t("pref.storage.maxSize.unlimited"), "100 MB", "200 MB", "500 MB", "1 GB", "2 GB",
+	}
+	limitIdx := 0
+	for i, v := range limits {
+		if v == history.MaxStorageMB {
+			limitIdx = i
+		}
+	}
+	settingRow(c, u.app.t("pref.storage.maxSize"), u.app.t("pref.storage.maxSize.desc"), func() {
+		if idx, ok := selectIndex(c, limitIdx, limitLabels); ok {
+			limit := limits[idx]
+			u.app.updateSettings(func(st *Settings) { st.Clipboard.History.MaxStorageMB = limit })
+			u.applyMaxStorage()
+		}
+	})
+
+	// 停留在本页时按 TTL 自动刷新；离开本页后不再重排。
+	d := time.Until(u.usageAt.Add(usageTTL))
+	if d < 100*time.Millisecond {
+		d = 100 * time.Millisecond
+	}
+	c.After(d)
 
 	sectionTitle(c, u.app.t("pref.storage.backup"))
 	settingRow(c, u.app.t("pref.storage.export"), u.app.t("pref.storage.export.desc"), func() {
@@ -794,6 +861,194 @@ func (u *PreferencesUI) storageTab(c *ui.Context) {
 	if u.backupBusy {
 		ui.Text(c, u.app.t("pref.storage.busy")).FontSize(12).TextColor(t.TextMuted).Padding(12, 0, 0, 0)
 	}
+}
+
+// cleanupKindRow 是一行按类型清理：类型名、条数与清理按钮。
+func (u *PreferencesUI) cleanupKindRow(c *ui.Context, kind Kind, labelKey string, count int) {
+	settingRow(c, u.app.t(labelKey), fmt.Sprintf(u.app.t("pref.storage.kindCount"), count), func() {
+		if ui.Button(c, u.app.t("pref.storage.cleanKind")).Clicked() {
+			u.cleanupKind(kind, count, u.app.t(labelKey))
+		}
+	})
+}
+
+func (u *PreferencesUI) cleanOrphanImages() {
+	removed, bytes := u.app.store.RemoveOrphanImages()
+	u.reloadUsage(true)
+	u.message = fmt.Sprintf("%s (%d, %s)", u.app.t("pref.storage.cleaned"), removed, formatBytes(bytes))
+	u.messageBad = false
+	u.messageAt = time.Now().Add(3 * time.Second)
+}
+
+// cleanupKind 确认后删除某一类型的记录，保留收藏与置顶。
+func (u *PreferencesUI) cleanupKind(kind Kind, count int, label string) {
+	if count == 0 || u.maintBusy {
+		return
+	}
+	u.maintBusy = true
+	go func() {
+		confirm, err := mygo.Dialog.Message(mygo.MessageOptions{
+			Parent:        u.app.prefWin,
+			Type:          mygo.MessageQuestion,
+			Title:         u.app.t("pref.storage.kindCleanTitle"),
+			Message:       fmt.Sprintf(u.app.t("pref.storage.kindCleanConfirm"), count, label),
+			Buttons:       []string{u.app.t("pref.storage.kindDelete"), u.app.t("pref.storage.cancel")},
+			DefaultButton: 1,
+			CancelButton:  1,
+		})
+		if err != nil || confirm.Button != 0 {
+			mygo.RunOnMain(func() {
+				u.maintBusy = false
+				u.invalidatePref()
+			})
+			return
+		}
+		removed, err := u.app.store.DeleteByKind(kind, true)
+		mygo.RunOnMain(func() {
+			u.maintBusy = false
+			u.reloadUsage(true)
+			if u.app.clipUI != nil {
+				u.app.clipUI.reload()
+			}
+			if err != nil {
+				u.setMessage(u.app.t("pref.storage.kindCleanFailed"), true)
+			} else {
+				u.setMessage(fmt.Sprintf(u.app.t("pref.storage.kindCleaned"), removed), false)
+			}
+			u.invalidatePref()
+		})
+	}()
+}
+
+// vacuumDatabase 在后台压缩数据库并截断 WAL。
+func (u *PreferencesUI) vacuumDatabase() {
+	if u.maintBusy {
+		return
+	}
+	u.maintBusy = true
+	go func() {
+		before, after, err := u.app.store.Vacuum()
+		mygo.RunOnMain(func() {
+			u.maintBusy = false
+			u.reloadUsage(true)
+			if err != nil {
+				u.setMessage(u.app.t("pref.storage.vacuum.failed"), true)
+			} else {
+				freed := before - after
+				if freed < 0 {
+					freed = 0
+				}
+				u.setMessage(fmt.Sprintf(u.app.t("pref.storage.vacuum.done"), formatBytes(freed)), false)
+			}
+			u.invalidatePref()
+		})
+	}()
+}
+
+// applyMaxStorage 在容量上限变更后立即按新上限清理一次。
+func (u *PreferencesUI) applyMaxStorage() {
+	removed := u.app.store.Cleanup(u.app.settings.Get())
+	u.reloadUsage(true)
+	if removed > 0 {
+		if u.app.clipUI != nil {
+			u.app.clipUI.reload()
+		}
+		u.setMessage(fmt.Sprintf(u.app.t("pref.storage.cleanupDone"), removed), false)
+	}
+}
+
+func (u *PreferencesUI) invalidatePref() {
+	if u.app.prefWin != nil && !u.app.prefWin.IsDestroyed() {
+		u.app.prefWin.Invalidate()
+	}
+}
+
+// storageBreakdown 画占用分布的环形图与文字图例。
+func (u *PreferencesUI) storageBreakdown(c *ui.Context) {
+	t := c.Theme()
+	us := u.usage
+	values := []int64{
+		us.DatabaseBytes,
+		us.DatabaseWALBytes + us.DatabaseSHMBytes + us.TempBytes,
+		us.ResourcesBytes,
+		us.SettingsBytes,
+	}
+	names := []string{
+		u.app.t("pref.storage.db"),
+		u.app.t("pref.storage.temps"),
+		u.app.t("pref.storage.images"),
+		u.app.t("pref.storage.settingsFile"),
+	}
+	descs := []string{
+		"",
+		fmt.Sprintf(u.app.t("pref.storage.temps.desc"),
+			formatBytes(us.DatabaseWALBytes), formatBytes(us.DatabaseSHMBytes+us.TempBytes)),
+		fmt.Sprintf(u.app.t("pref.storage.images.desc"), us.ResourcesFiles),
+		"settings.json",
+	}
+	shares := make([]float64, len(values))
+	for i, v := range values {
+		shares[i] = float64(v)
+	}
+	slices := chart.Pie(shares, 0.02)
+	pct := func(v int64) string {
+		if us.TotalBytes <= 0 {
+			return "0.0%"
+		}
+		return fmt.Sprintf("%.1f%%", float64(v)/float64(us.TotalBytes)*100)
+	}
+
+	const size, inner, outer = 150, 48, 72
+	ui.Row(c).FillWidth().Padding(12, 8).Gap(24).AlignItems(ui.Center).Children(func() {
+		ring := ui.Box(c).Size(size, size).Label(u.app.t("pref.storage.chart"))
+		hover := -1
+		if x, y, over := ring.PointerPosition(); over {
+			if i, ok := chart.SliceAt(slices, x-size/2, y-size/2, inner, outer); ok {
+				hover = i
+			}
+		}
+		ring.Draw(func(p *ui.Painter, r ui.Rect) {
+			for i, s := range slices {
+				out := float32(outer - 3)
+				if i == hover {
+					out = outer
+				}
+				p.FillPath(chart.Sector(r.X+size/2, r.Y+size/2, inner, out, s), storagePalette[i])
+			}
+		})
+		ring.Children(func() {
+			ui.Column(c).Fill().Center().Children(func() {
+				if hover >= 0 {
+					ui.Text(c, names[hover]).FontSize(10).TextColor(t.TextMuted).SingleLine()
+					ui.Text(c, formatBytes(values[hover])).FontSize(14).Bold().SingleLine()
+					return
+				}
+				ui.Text(c, u.app.t("pref.storage.usage")).FontSize(10).TextColor(t.TextMuted)
+				ui.Text(c, formatBytes(us.TotalBytes)).FontSize(14).Bold()
+			})
+		})
+
+		ui.Column(c).Grow(1).Gap(8).Children(func() {
+			for i, name := range names {
+				u.storageLegendRow(c, i, name, descs[i], values[i], pct(values[i]))
+			}
+		})
+	})
+}
+
+// storageLegendRow 是环形图右侧的一行图例：色块、名称、补充说明与数值。
+func (u *PreferencesUI) storageLegendRow(c *ui.Context, i int, name, desc string, value int64, percent string) {
+	t := c.Theme()
+	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Box(c).Size(10, 10).Radius(3).Background(storagePalette[i])
+		ui.Column(c).Grow(1).Gap(1).Children(func() {
+			ui.Text(c, name).FontSize(13).SingleLine()
+			if desc != "" {
+				ui.Text(c, desc).FontSize(11).TextColor(t.TextMuted).SingleLine()
+			}
+		})
+		ui.Textf(c, "%s · %s", formatBytes(value), percent).FontSize(12).TextColor(t.TextMuted).SingleLine()
+	})
 }
 
 // setMessage 在设置页底部显示一条提示，供主线程调用。
@@ -879,7 +1134,7 @@ func (u *PreferencesUI) importBackup() {
 		}
 		msg := fmt.Sprintf(u.app.t("pref.storage.import.done"), stats.Items, stats.Skipped)
 		mygo.RunOnMain(func() {
-			u.usage = u.app.store.Usage(u.app.dataDir + "/settings.json")
+			u.reloadUsage(true)
 			u.app.clipUI.reload()
 			u.app.invalidateAll()
 			u.finishBackup(msg, false)

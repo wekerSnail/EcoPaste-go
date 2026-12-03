@@ -150,6 +150,7 @@ type Retention struct {
 type HistorySettings struct {
 	Retention            Retention `json:"retention"`
 	MaxCount             int       `json:"maxCount"`
+	MaxStorageMB         int       `json:"maxStorageMb"`
 	CleanupIntervalHours int       `json:"cleanupIntervalHours"`
 }
 
@@ -254,6 +255,7 @@ func DefaultSettings() Settings {
 			History: HistorySettings{
 				Retention:            Retention{Value: 0, Unit: "forever"},
 				MaxCount:             500,
+				MaxStorageMB:         0,
 				CleanupIntervalHours: 24,
 			},
 			Search: SearchSettings{
@@ -387,6 +389,9 @@ func (s *SettingsStore) normalize() {
 	}
 	if s.data.Clipboard.History.CleanupIntervalHours < 1 {
 		s.data.Clipboard.History.CleanupIntervalHours = 24
+	}
+	if s.data.Clipboard.History.MaxStorageMB < 0 {
+		s.data.Clipboard.History.MaxStorageMB = 0
 	}
 	if s.data.Clipboard.Capture.MaxTextMB <= 0 {
 		s.data.Clipboard.Capture.MaxTextMB = 10

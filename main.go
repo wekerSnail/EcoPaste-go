@@ -399,6 +399,9 @@ func (a *App) showPreferences() {
 			a.prefUI.cancelRecording()
 		})
 	}
+	if a.prefUI != nil {
+		a.prefUI.invalidateUsage()
+	}
 	a.prefWin.Show()
 	a.prefWin.Focus()
 }
