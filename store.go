@@ -294,6 +294,51 @@ func (s *Store) ListItems(f Filter) (ItemPage, error) {
 	return ItemPage{Items: items, Total: total}, rows.Err()
 }
 
+// frequentLimit 是设置页常用粘贴模块展示的条数上限。
+const frequentLimit = 20
+
+// ListFrequentItems 返回粘贴次数最多的未收藏记录，按次数从高到低排列。
+func (s *Store) ListFrequentItems(limit int) ([]Item, error) {
+	if limit <= 0 {
+		limit = frequentLimit
+	}
+	rows, err := s.db.Query(`SELECT i.id, i.kind, COALESCE(i.sub_kind,''), COALESCE(i.group_id,''), COALESCE(i.source_app_id,''),
+		i.content, i.content_hash, COALESCE(i.search_text,''), COALESCE(i.summary,''), COALESCE(i.file_types,''),
+		COALESCE(i.size,0), COALESCE(i.width,0), COALESCE(i.height,0), i.use_count,
+		i.is_favorite, i.is_pinned, i.is_sensitive, i.platform, COALESCE(i.note,''),
+		i.created_at, i.updated_at, COALESCE(a.name,''), COALESCE(a.path,'')
+		FROM clipboard_items i LEFT JOIN clipboard_apps a ON a.id = i.source_app_id
+		WHERE i.is_favorite = 0 AND i.use_count > 1
+		ORDER BY i.use_count DESC, i.updated_at DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]Item, 0, limit)
+	for rows.Next() {
+		var it Item
+		var fav, pin, sensitive int
+		var created, updated string
+		if err := rows.Scan(&it.ID, &it.Kind, &it.SubKind, &it.GroupID, &it.SourceAppID,
+			&it.Content, &it.ContentHash, &it.SearchText, &it.Summary, &it.FileTypes,
+			&it.Size, &it.Width, &it.Height, &it.UseCount, &fav, &pin, &sensitive,
+			&it.Platform, &it.Note, &created, &updated, &it.SourceAppName, &it.SourceAppPath); err != nil {
+			return nil, err
+		}
+		it.IsFavorite = fav != 0
+		it.IsPinned = pin != 0
+		it.IsSensitive = sensitive != 0
+		it.CreatedAt = parseTime(created)
+		it.UpdatedAt = parseTime(updated)
+		it.CreatedAtText = formatItemTime(it.CreatedAt)
+		if it.Kind == KindImage {
+			it.ImageFile = filepath.Join(s.ImagesDir(), it.Content)
+		}
+		items = append(items, it)
+	}
+	return items, rows.Err()
+}
+
 // GetItem 按 ID 读取一条记录。
 func (s *Store) GetItem(id string) (*Item, error) {
 	var it Item

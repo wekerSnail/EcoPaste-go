@@ -134,3 +134,12 @@ func statRow(c *ui.Context, title, desc, value string) {
 
 // storagePalette 是存储分布环形图的配色，顺序与物理占用图例一致。
 var storagePalette = []ui.Color{ui.Hex("#3b82f6"), ui.Hex("#f59e0b"), ui.Hex("#10b981"), ui.Hex("#94a3b8")}
+
+// itemTypeLabel 返回条目类型的本地化名称。
+func itemTypeLabel(a *App, it *Item) string {
+	key := string(it.Kind)
+	if it.SubKind != "" {
+		key = string(it.SubKind)
+	}
+	return a.t("types." + key)
+}

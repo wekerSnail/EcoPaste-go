@@ -401,6 +401,7 @@ func (a *App) showPreferences() {
 	}
 	if a.prefUI != nil {
 		a.prefUI.invalidateUsage()
+		a.prefUI.invalidateFrequent()
 	}
 	a.prefWin.Show()
 	a.prefWin.Focus()

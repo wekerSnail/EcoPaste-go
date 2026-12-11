@@ -101,6 +101,44 @@ func TestUsageTotalIsSumOfParts(t *testing.T) {
 	}
 }
 
+func TestListFrequentItems(t *testing.T) {
+	store, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	insert := func(id string, useCount int, favorite bool) {
+		t.Helper()
+		if err := store.InsertItem(&Item{
+			ID: id, Kind: KindText, Content: id, ContentHash: "h-" + id,
+			UseCount: useCount, IsFavorite: favorite, Platform: "windows",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert("once", 1, false)
+	insert("often", 5, false)
+	insert("second", 3, false)
+	insert("fav", 9, true)
+
+	items, err := store.ListFrequentItems(20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 || items[0].ID != "often" || items[1].ID != "second" {
+		t.Fatalf("frequent items = %+v, want often then second", items)
+	}
+
+	limited, err := store.ListFrequentItems(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(limited) != 1 || limited[0].ID != "often" {
+		t.Fatalf("limited items = %+v, want only often", limited)
+	}
+}
+
 func TestUsageTracksDeletes(t *testing.T) {
 	store, settingsPath := openUsageStore(t)
 

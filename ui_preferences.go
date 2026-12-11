@@ -17,21 +17,36 @@ const (
 	recOpenPreference = 2
 )
 
-// usageTTL 是存储占用的重算间隔，避免滚动、悬停等高频重绘时反复扫描目录。
+// usageTTL 是存储占用与常用粘贴的重算间隔，避免滚动、悬停等高频重绘时反复查询。
 const usageTTL = 3 * time.Second
+
+// 设置页标签页下标。
+const (
+	tabGeneral = iota
+	tabAppearance
+	tabClipboard
+	tabFrequent
+	tabShortcuts
+	tabStorage
+	tabAbout
+	tabCount
+)
 
 // PreferencesUI 是偏好设置窗口。
 type PreferencesUI struct {
 	app *App
 	tab int
 
-	scrolls [6]ui.ScrollState
+	scrolls [tabCount]ui.ScrollState
 
 	recording int
 	recordMsg string
 
 	usage   StorageUsage
 	usageAt time.Time
+
+	frequent   []Item
+	frequentAt time.Time
 
 	backupBusy bool
 	maintBusy  bool
@@ -77,6 +92,20 @@ func (u *PreferencesUI) reloadUsage(force bool) {
 // invalidateUsage 让下一次重绘重新统计，供重新打开设置窗口等外部场景调用。
 func (u *PreferencesUI) invalidateUsage() { u.usageAt = time.Time{} }
 
+// reloadFrequent 按需重新查询常用粘贴，force 为真时忽略缓存。
+func (u *PreferencesUI) reloadFrequent(force bool) {
+	if !force && !u.frequentAt.IsZero() && time.Since(u.frequentAt) < usageTTL {
+		return
+	}
+	if items, err := u.app.store.ListFrequentItems(frequentLimit); err == nil {
+		u.frequent = items
+	}
+	u.frequentAt = time.Now()
+}
+
+// invalidateFrequent 让下一次重绘重新查询常用粘贴。
+func (u *PreferencesUI) invalidateFrequent() { u.frequentAt = time.Time{} }
+
 func (u *PreferencesUI) sidebar(c *ui.Context) {
 	t := c.Theme()
 	s := u.app.settings.Get()
@@ -97,6 +126,7 @@ func (u *PreferencesUI) sidebar(c *ui.Context) {
 			{iconSettings, "pref.general"},
 			{iconSun, "pref.appearance"},
 			{iconClipboard, "pref.clipboard"},
+			{iconCopy, "pref.frequent"},
 			{iconKeyboard, "pref.shortcuts"},
 			{iconFolder, "pref.storage"},
 			{iconInfo, "pref.about"},
@@ -132,8 +162,11 @@ func (u *PreferencesUI) sidebar(c *ui.Context) {
 				u.tab = i
 				u.scrolls[i] = ui.ScrollState{}
 				u.message = ""
-				if i == 4 {
+				switch i {
+				case tabStorage:
 					u.reloadUsage(true)
+				case tabFrequent:
+					u.reloadFrequent(true)
 				}
 			}
 		}
@@ -162,17 +195,19 @@ func (u *PreferencesUI) content(c *ui.Context) {
 			ui.Scroll(c).TrackScroll(&u.scrolls[u.tab]).Grow(1).Children(func() {
 				ui.Column(c).Gap(2).Children(func() {
 					switch u.tab {
-					case 0:
+					case tabGeneral:
 						u.generalTab(c)
-					case 1:
+					case tabAppearance:
 						u.appearanceTab(c)
-					case 2:
+					case tabClipboard:
 						u.clipboardTab(c)
-					case 3:
+					case tabFrequent:
+						u.frequentTab(c)
+					case tabShortcuts:
 						u.shortcutsTab(c)
-					case 4:
+					case tabStorage:
 						u.storageTab(c)
-					case 5:
+					case tabAbout:
 						u.aboutTab(c)
 					}
 				})
@@ -192,15 +227,17 @@ func (u *PreferencesUI) content(c *ui.Context) {
 
 func (u *PreferencesUI) tabTitle() (string, string) {
 	switch u.tab {
-	case 0:
+	case tabGeneral:
 		return u.app.t("pref.general"), u.app.t("pref.general.desc")
-	case 1:
+	case tabAppearance:
 		return u.app.t("pref.appearance"), u.app.t("pref.appearance.desc")
-	case 2:
+	case tabClipboard:
 		return u.app.t("pref.clipboard"), u.app.t("pref.clipboard.desc")
-	case 3:
+	case tabFrequent:
+		return u.app.t("pref.frequent"), u.app.t("pref.frequent.desc")
+	case tabShortcuts:
 		return u.app.t("pref.shortcuts"), u.app.t("pref.shortcut.tabDesc")
-	case 4:
+	case tabStorage:
 		return u.app.t("pref.storage"), u.app.t("pref.storage.hint")
 	default:
 		return u.app.t("pref.about"), u.app.t("pref.about.desc")
@@ -508,6 +545,184 @@ func (u *PreferencesUI) clipboardTab(c *ui.Context) {
 			u.app.updateSettings(func(st *Settings) { st.Clipboard.Feedback.CopySound = sound })
 		}
 	})
+}
+
+func (u *PreferencesUI) frequentTab(c *ui.Context) {
+	t := c.Theme()
+	u.reloadFrequent(false)
+	items := u.frequent
+
+	if len(items) == 0 {
+		iconColor := ui.RGBA(0, 0, 0, 0.15)
+		if t.Dark {
+			iconColor = ui.RGBA(255, 255, 255, 0.15)
+		}
+		ui.Column(c).FillWidth().Padding(12, 28).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconCopy).FontSize(32).TextColor(iconColor)
+			ui.Text(c, u.app.t("pref.frequent.empty")).FontSize(13).TextColor(t.TextMuted)
+			ui.Text(c, u.app.t("pref.frequent.emptyHint")).FontSize(12).TextColor(t.TextMuted)
+		})
+	} else {
+		ui.Text(c, u.app.t("pref.frequent.hint")).FontSize(12).TextColor(t.TextMuted).Padding(12, 0, 12, 6)
+		ui.Column(c).FillWidth().Gap(6).Children(func() {
+			for i := range items {
+				u.frequentRow(c, &items[i])
+			}
+		})
+	}
+
+	// 停留在本页时按 TTL 自动刷新，离开本页后不再查询。
+	d := time.Until(u.frequentAt.Add(usageTTL))
+	if d < 100*time.Millisecond {
+		d = 100 * time.Millisecond
+	}
+	c.After(d)
+}
+
+// frequentRow 是常用粘贴里的一行：类型、内容摘要、粘贴次数与快捷操作。
+func (u *PreferencesUI) frequentRow(c *ui.Context, it *Item) {
+	t := c.Theme()
+	row := ui.Row(c).FillWidth().Padding(8).Gap(10).AlignItems(ui.Center).Radius(8).Border(1, t.Border)
+	if row.Hovered() {
+		row.Background(t.SurfaceHover)
+	}
+	row.Children(func() {
+		ui.Row(c).Size(32, 32).Radius(6).AlignItems(ui.Center).Justify(ui.Center).
+			Background(t.SurfaceHover).Children(func() {
+			ui.Icon(c, frequentIcon(it)).FontSize(16).TextColor(t.TextMuted)
+		})
+		ui.Column(c).Grow(1).Gap(2).Children(func() {
+			title := it.Summary
+			if it.Note != "" {
+				title = it.Note
+			}
+			if title == "" {
+				title = it.SearchText
+			}
+			ui.Text(c, title).FontSize(13).SingleLine()
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+				if it.IsPinned {
+					ui.Icon(c, iconPin).FontSize(11).TextColor(t.Accent)
+				}
+				meta := fmt.Sprintf(u.app.t("pref.frequent.meta"), itemTypeLabel(u.app, it), it.UseCount)
+				if ts := formatItemTime(it.UpdatedAt); ts != "" {
+					meta += " · " + ts
+				}
+				ui.Text(c, meta).FontSize(11).TextColor(t.TextMuted).SingleLine()
+			})
+		})
+		if b := actionButton(c, iconCopy, u.app.t("menu.copy"), false); b.Clicked() {
+			u.copyFrequent(it)
+		}
+		if b := actionButton(c, iconStar, u.app.t("menu.star"), false); b.Clicked() {
+			u.favoriteFrequent(it)
+		}
+		pinTip := map[bool]string{true: "menu.unpin", false: "menu.pin"}[it.IsPinned]
+		if b := actionButton(c, iconPin, u.app.t(pinTip), false); b.Clicked() {
+			u.toggleFrequentPin(it)
+		}
+		if b := actionButton(c, iconTrash, u.app.t("menu.delete"), true); b.Clicked() {
+			u.requestDeleteFrequent(it)
+		}
+	})
+}
+
+func frequentIcon(it *Item) *ui.SVG {
+	switch it.Kind {
+	case KindImage:
+		return iconImage
+	case KindFiles:
+		return iconFileText
+	default:
+		return iconType
+	}
+}
+
+// copyFrequent 把常用条目复制回剪贴板。
+func (u *PreferencesUI) copyFrequent(it *Item) {
+	if u.app.clip == nil {
+		return
+	}
+	if err := u.app.clip.WriteItem(it, false); err != nil {
+		return
+	}
+	if u.app.settings.Get().Clipboard.Content.UpdateOnReuse {
+		_ = u.app.store.TouchItem(it.ID)
+		u.reloadFrequent(true)
+	}
+	u.setMessage(u.app.t("copied"), false)
+	u.invalidatePref()
+}
+
+// favoriteFrequent 收藏一条常用记录，收藏后它会离开本列表。
+func (u *PreferencesUI) favoriteFrequent(it *Item) {
+	if _, err := u.app.store.SetFavorite(it.ID, true); err != nil {
+		return
+	}
+	u.reloadFrequent(true)
+	u.refreshAfterFrequentChange()
+	u.setMessage(u.app.t("favorite.added"), false)
+}
+
+// toggleFrequentPin 切换置顶状态。
+func (u *PreferencesUI) toggleFrequentPin(it *Item) {
+	next, err := u.app.store.SetPinned(it.ID, !it.IsPinned)
+	if err != nil {
+		return
+	}
+	u.reloadFrequent(true)
+	u.refreshAfterFrequentChange()
+	if next {
+		u.setMessage(u.app.t("pinned.added"), false)
+	} else {
+		u.setMessage(u.app.t("pinned.removed"), false)
+	}
+}
+
+// requestDeleteFrequent 按删除设置决定是否弹窗确认，再删除记录。
+func (u *PreferencesUI) requestDeleteFrequent(it *Item) {
+	content := u.app.settings.Get().Clipboard.Content
+	if it.IsPinned && !content.DeletePinnedItems {
+		return
+	}
+	need := (!it.IsPinned && content.DeleteConfirm) || (it.IsPinned && content.DeletePinnedConfirm)
+	if !need {
+		u.deleteFrequent(it.ID)
+		return
+	}
+	id := it.ID
+	go func() {
+		confirm, err := mygo.Dialog.Message(mygo.MessageOptions{
+			Parent:        u.app.prefWin,
+			Type:          mygo.MessageQuestion,
+			Title:         u.app.t("delete.title"),
+			Message:       u.app.t("delete.content"),
+			Buttons:       []string{u.app.t("delete"), u.app.t("cancel")},
+			DefaultButton: 0,
+			CancelButton:  1,
+		})
+		if err != nil || confirm.Button != 0 {
+			return
+		}
+		mygo.RunOnMain(func() { u.deleteFrequent(id) })
+	}()
+}
+
+func (u *PreferencesUI) deleteFrequent(id string) {
+	if err := u.app.store.DeleteItem(id); err != nil {
+		return
+	}
+	u.reloadFrequent(true)
+	u.refreshAfterFrequentChange()
+	u.setMessage(u.app.t("deleted"), false)
+}
+
+// refreshAfterFrequentChange 在记录变化后同步剪贴板窗口与设置窗口。
+func (u *PreferencesUI) refreshAfterFrequentChange() {
+	if u.app.clipUI != nil {
+		u.app.clipUI.reload()
+	}
+	u.invalidatePref()
 }
 
 func (u *PreferencesUI) shortcutsTab(c *ui.Context) {

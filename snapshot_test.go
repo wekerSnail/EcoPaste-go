@@ -44,9 +44,9 @@ func TestSnapshots(t *testing.T) {
 	base := time.Now().Add(-5 * time.Minute)
 	items := []*Item{
 		{ID: "1", Kind: KindText, Content: "第一条测试文本", SearchText: "第一条测试文本", Summary: "第一条测试文本",
-			ContentHash: "h1", Platform: "windows", CreatedAt: base, UpdatedAt: base},
+			ContentHash: "h1", Platform: "windows", UseCount: 2, CreatedAt: base, UpdatedAt: base},
 		{ID: "2", Kind: KindText, SubKind: SubColor, Content: "#52c41a", SearchText: "#52c41a", Summary: "#52c41a",
-			ContentHash: "h2", Platform: "windows", CreatedAt: base.Add(time.Minute), UpdatedAt: base.Add(time.Minute)},
+			ContentHash: "h2", Platform: "windows", UseCount: 4, CreatedAt: base.Add(time.Minute), UpdatedAt: base.Add(time.Minute)},
 		{ID: "3", Kind: KindText, SubKind: SubURL, Content: "https://github.com/EcoPasteHub/EcoPaste",
 			SearchText: "https://github.com/EcoPasteHub/EcoPaste", Summary: "https://github.com/EcoPasteHub/EcoPaste",
 			ContentHash: "h3", Platform: "windows", CreatedAt: base.Add(2 * time.Minute), UpdatedAt: base.Add(2 * time.Minute)},
@@ -129,6 +129,7 @@ func TestSnapshots(t *testing.T) {
 	for _, tab := range []struct{ label, file string }{
 		{"外观", "snap-pref-appearance.png"},
 		{"剪贴板", "snap-pref-clipboard.png"},
+		{"常用粘贴", "snap-pref-frequent.png"},
 		{"快捷键", "snap-pref-shortcuts.png"},
 		{"存储", "snap-pref-storage.png"},
 		{"关于", "snap-pref-about.png"},
@@ -242,6 +243,47 @@ func TestPreferencesSelectSavesSetting(t *testing.T) {
 	}
 	if !tt.HasText("160") {
 		t.Fatalf("select should show 160, texts: %v", tt.Texts())
+	}
+}
+
+func TestPreferencesFrequentTab(t *testing.T) {
+	dir := t.TempDir()
+	settings, err := OpenSettings(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	now := time.Now()
+	if err := store.InsertItem(&Item{
+		ID: "f1", Kind: KindText, Content: "常用内容", SearchText: "常用内容", Summary: "常用内容",
+		ContentHash: "hf1", Platform: "windows", UseCount: 5, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app := &App{version: "test", dataDir: dir, settings: settings, store: store}
+	app.prefUI = newPreferencesUI(app)
+	tt := ui.NewTester(app.prefUI.view, 960, 600)
+
+	if err := tt.Click("常用粘贴"); err != nil {
+		t.Fatalf("open frequent tab: %v", err)
+	}
+	if !tt.HasText("常用内容") || !tt.HasText("粘贴 5 次") {
+		t.Fatalf("frequent item missing, texts: %v", tt.Texts())
+	}
+	if err := tt.Click("收藏"); err != nil {
+		t.Fatalf("favorite frequent item: %v", err)
+	}
+	it, err := store.GetItem("f1")
+	if err != nil || !it.IsFavorite {
+		t.Fatalf("item should be favorited, err %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("常用内容") {
+		t.Fatalf("favorited item should leave the frequent list, texts: %v", tt.Texts())
 	}
 }
 

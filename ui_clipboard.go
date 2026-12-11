@@ -482,7 +482,7 @@ func (a *ClipboardUI) card(row ui.ListRow, t *ui.Theme) {
 		// 顶部：来源应用、类型、时间 / 快捷操作。
 		ui.Row(c).Height(20).AlignItems(ui.Center).Gap(4).Children(func() {
 			ui.Image(c, a.sourceIcon(it)).Size(16, 16)
-			ui.Text(c, a.typeLabel(it)).FontSize(12).TextColor(t.TextMuted).SingleLine()
+			ui.Text(c, itemTypeLabel(a.app, it)).FontSize(12).TextColor(t.TextMuted).SingleLine()
 			ui.Box(c).Grow(1)
 			if hovered {
 				if b := actionButton(c, iconCopy, a.app.t("menu.copy"), false); b.Clicked() {
@@ -1354,14 +1354,6 @@ func (a *ClipboardUI) iconFor(path string, size int) *ui.Bitmap {
 	}
 	a.fileIcons[key] = bm
 	return bm
-}
-
-func (a *ClipboardUI) typeLabel(it *Item) string {
-	key := string(it.Kind)
-	if it.SubKind != "" {
-		key = string(it.SubKind)
-	}
-	return a.app.t("types." + key)
 }
 
 func (a *ClipboardUI) fileEntry(path string) FileEntry {
