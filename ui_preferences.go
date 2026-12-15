@@ -1160,16 +1160,26 @@ func (u *PreferencesUI) vacuumDatabase() {
 	}()
 }
 
-// applyMaxStorage 在容量上限变更后立即按新上限清理一次。
+// applyMaxStorage 在容量上限变更后立即按新上限在后台清理一次。
 func (u *PreferencesUI) applyMaxStorage() {
-	removed := u.app.store.Cleanup(u.app.settings.Get())
-	u.reloadUsage(true)
-	if removed > 0 {
-		if u.app.clipUI != nil {
-			u.app.clipUI.reload()
-		}
-		u.setMessage(fmt.Sprintf(u.app.t("pref.storage.cleanupDone"), removed), false)
+	if u.maintBusy {
+		return
 	}
+	u.maintBusy = true
+	go func() {
+		removed := u.app.store.Cleanup(u.app.settings.Get())
+		mygo.RunOnMain(func() {
+			u.maintBusy = false
+			u.reloadUsage(true)
+			if removed > 0 {
+				if u.app.clipUI != nil {
+					u.app.clipUI.reload()
+				}
+				u.setMessage(fmt.Sprintf(u.app.t("pref.storage.cleanupDone"), removed), false)
+			}
+			u.invalidatePref()
+		})
+	}()
 }
 
 func (u *PreferencesUI) invalidatePref() {

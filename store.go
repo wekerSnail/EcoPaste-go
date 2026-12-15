@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -21,6 +22,10 @@ import (
 type Store struct {
 	db  *sql.DB
 	dir string
+
+	// storageBytes 是全部记录的逻辑内容大小（口径同 logicalSizeExpr），
+	// 在内存中增量维护，避免每次插入都做全表聚合。
+	storageBytes atomic.Int64
 }
 
 func newID() string {
@@ -53,6 +58,7 @@ func OpenStore(dir string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	s.recalcStorageBytes()
 	return s, nil
 }
 
@@ -175,7 +181,11 @@ VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.storageBytes.Add(itemLogicalSize(it.Kind, it.Content, it.Size, formats))
+	return nil
 }
 
 // ItemFormats 按采集顺序返回记录保存的原生表示。
@@ -551,6 +561,7 @@ VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
+	s.storageBytes.Add(itemLogicalSize(it.Kind, it.Content, it.Size, formats))
 	it.ID = id
 	return true, nil
 }
@@ -585,8 +596,13 @@ func (s *Store) DeleteItem(id string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := s.db.Exec(`DELETE FROM clipboard_items WHERE id = ?`, id); err != nil {
+	size := s.itemStorageBytes(id)
+	res, err := s.db.Exec(`DELETE FROM clipboard_items WHERE id = ?`, id)
+	if err != nil {
 		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		s.storageBytes.Add(-size)
 	}
 	if it.Kind == KindImage {
 		_ = os.Remove(filepath.Join(s.ImagesDir(), it.Content))
@@ -607,51 +623,64 @@ func (s *Store) ClearItems(deleteFavorites, deletePinned bool) (int, error) {
 	if len(clauses) > 0 {
 		where = " WHERE " + strings.Join(clauses, " AND ")
 	}
-	rows, err := s.db.Query(`SELECT id, kind, content FROM clipboard_items` + where)
+	rows, err := s.db.Query(`SELECT id, kind, content, ` + logicalSizeExpr + ` FROM clipboard_items` + where)
 	if err != nil {
 		return 0, err
 	}
-	type victim struct{ id, kind, content string }
-	var victims []victim
-	for rows.Next() {
-		var v victim
-		if err := rows.Scan(&v.id, &v.kind, &v.content); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		victims = append(victims, v)
-	}
+	victims := scanVictims(rows)
 	rows.Close()
-	for _, v := range victims {
-		if _, err := s.db.Exec(`DELETE FROM clipboard_items WHERE id = ?`, v.id); err != nil {
-			return 0, err
-		}
-		if v.kind == string(KindImage) {
-			_ = os.Remove(filepath.Join(s.ImagesDir(), v.content))
-		}
-	}
-	return len(victims), nil
+	return s.deleteVictims(victims), nil
 }
 
-// cleanupVictim 是一条待删除记录的最小信息。
-type cleanupVictim struct{ id, kind, content string }
+// cleanupVictim 是一条待删除记录的最小信息，size 为逻辑内容大小。
+type cleanupVictim struct {
+	id, kind, content string
+	size              int64
+}
 
-// deleteVictims 批量删除记录，并移除对应图片文件。
+// deleteVictims 在单个事务里批量删除记录，并移除对应图片文件。
 func (s *Store) deleteVictims(victims []cleanupVictim) int {
+	if len(victims) == 0 {
+		return 0
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0
+	}
+	defer tx.Rollback()
+
+	removed := 0
+	var freed int64
+	var images []string
 	for _, v := range victims {
-		_, _ = s.db.Exec(`DELETE FROM clipboard_items WHERE id = ?`, v.id)
+		res, err := tx.Exec(`DELETE FROM clipboard_items WHERE id = ?`, v.id)
+		if err != nil {
+			continue
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			continue
+		}
+		removed++
+		freed += v.size
 		if v.kind == string(KindImage) {
-			_ = os.Remove(filepath.Join(s.ImagesDir(), v.content))
+			images = append(images, v.content)
 		}
 	}
-	return len(victims)
+	if err := tx.Commit(); err != nil {
+		return 0
+	}
+	s.storageBytes.Add(-freed)
+	for _, name := range images {
+		_ = os.Remove(filepath.Join(s.ImagesDir(), name))
+	}
+	return removed
 }
 
 func scanVictims(rows *sql.Rows) []cleanupVictim {
 	var victims []cleanupVictim
 	for rows.Next() {
 		var v cleanupVictim
-		if rows.Scan(&v.id, &v.kind, &v.content) == nil {
+		if rows.Scan(&v.id, &v.kind, &v.content, &v.size) == nil {
 			victims = append(victims, v)
 		}
 	}
@@ -660,7 +689,7 @@ func scanVictims(rows *sql.Rows) []cleanupVictim {
 
 // DeleteByKind 删除某一类型的记录；keepProtected 时保留收藏与置顶。返回删除条数。
 func (s *Store) DeleteByKind(kind Kind, keepProtected bool) (int, error) {
-	query := `SELECT id, kind, content FROM clipboard_items WHERE kind = ?`
+	query := `SELECT id, kind, content, ` + logicalSizeExpr + ` FROM clipboard_items WHERE kind = ?`
 	if keepProtected {
 		query += ` AND is_favorite = 0 AND is_pinned = 0`
 	}
@@ -679,7 +708,7 @@ func (s *Store) Cleanup(settings Settings) int {
 	h := settings.Clipboard.History
 	if h.Retention.Value > 0 && h.Retention.Unit != "" && h.Retention.Unit != "forever" {
 		cutoff := time.Now().Add(-retentionDuration(h.Retention.Value, h.Retention.Unit))
-		rows, err := s.db.Query(`SELECT id, kind, content FROM clipboard_items
+		rows, err := s.db.Query(`SELECT id, kind, content, `+logicalSizeExpr+` FROM clipboard_items
 			WHERE is_favorite = 0 AND is_pinned = 0 AND updated_at < ?`, cutoff.UTC().Format(time.RFC3339Nano))
 		if err == nil {
 			victims := scanVictims(rows)
@@ -688,7 +717,7 @@ func (s *Store) Cleanup(settings Settings) int {
 		}
 	}
 	if h.MaxCount > 0 {
-		rows, err := s.db.Query(`SELECT id, kind, content FROM clipboard_items
+		rows, err := s.db.Query(`SELECT id, kind, content, `+logicalSizeExpr+` FROM clipboard_items
 			WHERE is_favorite = 0 AND is_pinned = 0
 			ORDER BY updated_at DESC LIMIT -1 OFFSET ?`, h.MaxCount)
 		if err == nil {
@@ -710,16 +739,44 @@ const logicalSizeExpr = `(CASE kind
 END + (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM clipboard_item_formats f
 	WHERE f.item_id = clipboard_items.id))`
 
+// itemLogicalSize 用内存数据计算单条记录的逻辑大小，口径与 logicalSizeExpr 一致。
+func itemLogicalSize(kind Kind, content string, size int64, formats []StoredFormat) int64 {
+	n := int64(len(content))
+	if kind == KindImage {
+		n = size
+	}
+	for _, f := range formats {
+		if f.Format != "" {
+			n += int64(len(f.Data))
+		}
+	}
+	return n
+}
+
+// recalcStorageBytes 按数据库重算逻辑总量，用于启动时校准内存计数。
+func (s *Store) recalcStorageBytes() {
+	var total int64
+	if err := s.db.QueryRow(`SELECT COALESCE(SUM(` + logicalSizeExpr + `), 0) FROM clipboard_items`).Scan(&total); err == nil {
+		s.storageBytes.Store(total)
+	}
+}
+
+// itemStorageBytes 返回单条记录的逻辑大小；记录不存在时返回 0。
+func (s *Store) itemStorageBytes(id string) int64 {
+	var n int64
+	if err := s.db.QueryRow(`SELECT `+logicalSizeExpr+` FROM clipboard_items WHERE id = ?`, id).Scan(&n); err != nil {
+		return 0
+	}
+	return n
+}
+
 // cleanupMaxStorage 在总内容超过容量上限时，从最旧的非收藏/置顶记录开始删除。
 func (s *Store) cleanupMaxStorage(maxMB int) int {
 	if maxMB <= 0 {
 		return 0
 	}
 	limit := int64(maxMB) * 1024 * 1024
-	var total int64
-	if err := s.db.QueryRow(`SELECT COALESCE(SUM(` + logicalSizeExpr + `), 0) FROM clipboard_items`).Scan(&total); err != nil {
-		return 0
-	}
+	total := s.storageBytes.Load()
 	if total <= limit {
 		return 0
 	}
@@ -731,14 +788,13 @@ func (s *Store) cleanupMaxStorage(maxMB int) int {
 	var victims []cleanupVictim
 	for rows.Next() {
 		var v cleanupVictim
-		var size int64
-		if rows.Scan(&v.id, &v.kind, &v.content, &size) != nil {
+		if rows.Scan(&v.id, &v.kind, &v.content, &v.size) != nil {
 			continue
 		}
 		if total <= limit {
 			break
 		}
-		total -= size
+		total -= v.size
 		victims = append(victims, v)
 	}
 	rows.Close()
