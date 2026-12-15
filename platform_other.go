@@ -90,7 +90,7 @@ func isAutoStart() bool {
 func setWinVHook(enabled bool, toggle func()) {}
 
 // setClipboardPassiveHooks 在非 Windows 平台不需要被动钩子：窗口焦点由系统管理。
-func setClipboardPassiveHooks(win *mygo.Window, onOutsideClick func()) {}
+func setClipboardPassiveHooks(win *mygo.Window, h clipPassiveHandlers) {}
 
 func clearClipboardPassiveHooks() {}
 

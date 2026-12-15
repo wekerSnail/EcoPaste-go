@@ -37,6 +37,10 @@ type ClipboardUI struct {
 	showShortcuts bool
 	showClear     bool
 
+	// 被动模式：窗口以不激活方式显示，键盘由钩子按需接管。
+	passive         bool
+	passiveTakeover bool
+
 	deleteOpen   bool
 	deleteTarget string
 
@@ -200,6 +204,7 @@ func (a *ClipboardUI) prepareOpen() {
 	if s.Clipboard.Search.ClearOnHide {
 		a.query = ""
 	}
+	a.passiveTakeover = false
 	a.reload()
 	if s.Clipboard.Window.ScrollToTopOnOpen {
 		a.list.ScrollTo(0, ui.Start)
@@ -231,16 +236,48 @@ func (a *ClipboardUI) afterShow() {
 }
 
 func (a *ClipboardUI) onFocus() {
+	a.setPassive(false)
 	if a.app.clipboardWin != nil {
 		a.app.clipboardWin.Invalidate()
 	}
 }
 
 func (a *ClipboardUI) onHide() {
+	a.setPassive(false)
 	if a.app.settings.Get().Clipboard.Search.ClearOnHide && a.query != "" {
 		a.query = ""
 		a.reload()
 	}
+}
+
+// setPassive 标记窗口是否以不激活方式显示；取得焦点或隐藏后回到普通模式。
+func (a *ClipboardUI) setPassive(on bool) {
+	a.passive = on
+	if !on {
+		a.passiveTakeover = false
+	}
+}
+
+// onPassiveTakeover 在钩子首次接管键盘时调用，只更新提示状态。
+func (a *ClipboardUI) onPassiveTakeover() {
+	a.passive = true
+	a.passiveTakeover = true
+	if win := a.app.clipboardWin; win != nil && !win.IsDestroyed() {
+		win.Invalidate()
+	}
+}
+
+// passiveHint 是被动模式下底部的键盘状态提示。
+func (a *ClipboardUI) passiveHint() string {
+	if a.passiveTakeover {
+		return a.app.t("passive.active")
+	}
+	ps := a.app.settings.Get().Shortcuts.Panel
+	keys := append(displayShortcutParts(ps.SelectPrev), displayShortcutParts(ps.SelectNext)...)
+	if len(keys) == 0 {
+		keys = []string{displayKeyName("Up"), displayKeyName("Down")}
+	}
+	return a.app.t("passive.hint", strings.Join(keys, " / "))
 }
 
 // ---------------------------------------------------------------- 视图
@@ -628,6 +665,9 @@ func (a *ClipboardUI) footer(c *ui.Context) {
 	ui.Row(c).Padding(12, 4, 12, 4).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, a.app.t("footer.total", a.total)).FontSize(12).TextColor(t.TextMuted)
 		ui.Box(c).Grow(1)
+		if a.passive {
+			ui.Text(c, a.passiveHint()).FontSize(12).TextColor(t.Accent)
+		}
 		if len(rows) > 0 {
 			anchor = iconButton(c, iconKeyboard, a.app.t("footer.shortcuts"), false)
 			if anchor.Clicked() {
@@ -1060,27 +1100,7 @@ func (a *ClipboardUI) handleShortcuts(c *ui.Context) {
 		a.pasteSelected(true)
 	}
 	if shortcutMatches(c, ps.CloseWindow) {
-		switch {
-		case a.showShortcuts:
-			a.showShortcuts = false
-		case a.noteOpen:
-			a.noteOpen = false
-		case a.groupOpen:
-			a.groupOpen = false
-		case a.showClear:
-			a.showClear = false
-		case a.deleteOpen:
-			a.deleteOpen = false
-		case a.app.previewVisible():
-			a.app.hidePreview()
-		case a.query != "":
-			if !a.search.Focused(c) {
-				a.query = ""
-				a.reload()
-			}
-		default:
-			a.app.hideClipboard()
-		}
+		a.closeShortcut(a.search.Focused(c))
 	}
 
 	// 修饰键 + 数字 1..9 / 0 快速粘贴。
@@ -1092,6 +1112,160 @@ func (a *ClipboardUI) handleShortcuts(c *ui.Context) {
 				break
 			}
 		}
+	}
+}
+
+// closeShortcut 关闭最上层的浮层，都没有了就隐藏窗口。
+func (a *ClipboardUI) closeShortcut(searchFocused bool) {
+	switch {
+	case a.showShortcuts:
+		a.showShortcuts = false
+	case a.noteOpen:
+		a.noteOpen = false
+	case a.groupOpen:
+		a.groupOpen = false
+	case a.showClear:
+		a.showClear = false
+	case a.deleteOpen:
+		a.deleteOpen = false
+	case a.app.previewVisible():
+		a.app.hidePreview()
+	case a.query != "" && !searchFocused:
+		a.query = ""
+		a.reload()
+	default:
+		a.app.hideClipboard()
+	}
+}
+
+// matchesShortcut 报告 mods+key 是否恰好是加速器 value 绑定的按键。
+func matchesShortcut(mods ui.Modifiers, key ui.Key, value string) bool {
+	m, k, ok := parseAccelerator(value)
+	return ok && m == mods && k == key
+}
+
+func isNavKey(k ui.Key) bool {
+	switch k {
+	case ui.KeyUp, ui.KeyDown, ui.KeyLeft, ui.KeyRight,
+		ui.KeyHome, ui.KeyEnd, ui.KeyPageUp, ui.KeyPageDown:
+		return true
+	}
+	return false
+}
+
+// passiveShouldHandle 决定被动模式下这次按键是否由面板消费。未接管时只有
+// 不带修饰键的导航键会触发接管；接管后凡是绑定了面板动作的键都归面板，其余
+// 按键照常发给原来的窗口。只读设置，可以在钩子线程调用。
+func (a *ClipboardUI) passiveShouldHandle(mods ui.Modifiers, key ui.Key, takeover bool) bool {
+	ps := a.app.settings.Get().Shortcuts.Panel
+	if !takeover {
+		if mods != 0 {
+			return false
+		}
+		return matchesShortcut(mods, key, ps.SelectPrev) ||
+			matchesShortcut(mods, key, ps.SelectNext) ||
+			matchesShortcut(mods, key, ps.CategoryPrev) ||
+			matchesShortcut(mods, key, ps.CategoryNext) ||
+			isNavKey(key)
+	}
+	if mods == 0 && (isNavKey(key) || key == ui.KeySpace) {
+		return true
+	}
+	for _, spec := range panelShortcutSpecs {
+		if matchesShortcut(mods, key, spec.Get(ps)) {
+			return true
+		}
+	}
+	return false
+}
+
+// handlePassiveKey 在主线程执行被动模式接管后的按键，动作与 handleShortcuts
+// 保持一致。窗口没有焦点，需要输入的动作（搜索、弹窗）直接升级为真焦点。
+func (a *ClipboardUI) handlePassiveKey(mods ui.Modifiers, key ui.Key) {
+	ps := a.app.settings.Get().Shortcuts.Panel
+	match := func(v string) bool { return matchesShortcut(mods, key, v) }
+	modal := a.noteOpen || a.groupOpen || a.showClear || a.deleteOpen
+
+	switch {
+	case match(ps.CloseWindow):
+		a.closeShortcut(false)
+	case modal:
+		a.app.activateClipboardWindow()
+	case match(ps.SelectNext):
+		a.moveSelection(1)
+	case match(ps.SelectPrev):
+		a.moveSelection(-1)
+	case match(ps.CategoryNext):
+		a.cycleCategory(1)
+	case match(ps.CategoryPrev):
+		a.cycleCategory(-1)
+	case mods == 0 && key == ui.KeyHome:
+		if len(a.items) > 0 {
+			a.selected = 0
+			a.list.ScrollIntoView(0)
+		}
+	case mods == 0 && key == ui.KeyEnd:
+		if len(a.items) > 0 {
+			a.selected = len(a.items) - 1
+			a.list.ScrollIntoView(a.selected)
+		}
+	case mods == 0 && key == ui.KeySpace:
+		a.togglePreview()
+	case match(ps.PasteSelected):
+		a.pasteSelected(false)
+	case match(ps.PasteSelectedPlain):
+		a.pasteSelected(true)
+	case match(ps.CopySelected):
+		if it := a.selectedItem(); it != nil {
+			item := *it
+			a.pending = func() { a.copyItem(&item, false) }
+		}
+	case match(ps.OpenSelected):
+		a.openSelected()
+	case match(ps.FavoriteSelected):
+		if it := a.selectedItem(); it != nil {
+			item := *it
+			a.pending = func() { a.toggleFavorite(&item) }
+		}
+	case match(ps.PinSelected):
+		if it := a.selectedItem(); it != nil {
+			item := *it
+			a.pending = func() { a.togglePinned(&item) }
+		}
+	case match(ps.NoteSelected):
+		if it := a.selectedItem(); it != nil {
+			a.openNote(it)
+			a.app.activateClipboardWindow()
+		}
+	case match(ps.DeleteSelected):
+		if it := a.selectedItem(); it != nil {
+			item := *it
+			a.pending = func() { a.requestDelete(&item) }
+		}
+	case match(ps.ToggleRange):
+		if a.rangeSel == "all" {
+			a.rangeSel = "favorite"
+		} else {
+			a.rangeSel = "all"
+		}
+		a.reload()
+	case match(ps.CreateGroup):
+		a.groupEditID = ""
+		a.groupDraft = ""
+		a.groupOpen = true
+		a.app.activateClipboardWindow()
+	case match(ps.PinWindow):
+		a.pinned = !a.pinned
+	case match(ps.ShowShortcuts):
+		a.showShortcuts = !a.showShortcuts
+	case match(ps.OpenPreference):
+		a.app.showPreferences()
+	case match(ps.FocusSearch):
+		a.app.activateClipboard()
+	}
+
+	if win := a.app.clipboardWin; win != nil && !win.IsDestroyed() {
+		win.Invalidate()
 	}
 }
 

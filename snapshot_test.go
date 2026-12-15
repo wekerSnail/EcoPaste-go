@@ -426,3 +426,68 @@ func TestGroupAndNote(t *testing.T) {
 		t.Fatalf("note should show on the card, texts: %v", tt2.Texts())
 	}
 }
+
+func TestPassiveKeyboard(t *testing.T) {
+	dir := t.TempDir()
+	settings, err := OpenSettings(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	base := time.Now().Add(-time.Minute)
+	for i, id := range []string{"p1", "p2", "p3"} {
+		if err := store.InsertItem(&Item{ID: id, Kind: KindText, Content: id, SearchText: id, Summary: id,
+			ContentHash: "h" + id, Platform: "windows",
+			CreatedAt: base.Add(time.Duration(i) * time.Second), UpdatedAt: base}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app := &App{version: "test", dataDir: dir, settings: settings, store: store}
+	app.clipUI = newClipboardUI(app)
+	app.clipUI.reload()
+
+	cases := []struct {
+		name     string
+		mods     ui.Modifiers
+		key      ui.Key
+		takeover bool
+		want     bool
+	}{
+		{"导航键触发接管", 0, ui.KeyDown, false, true},
+		{"未接管不抢回车", 0, ui.KeyEnter, false, false},
+		{"未接管不抢组合键", ui.Ctrl, ui.KeyC, false, false},
+		{"接管后回车归面板", 0, ui.KeyEnter, true, true},
+		{"接管后组合键归面板", ui.Ctrl, ui.KeyC, true, true},
+		{"接管后未绑定的键放行", 0, ui.KeyA, true, false},
+	}
+	for _, c := range cases {
+		if got := app.clipUI.passiveShouldHandle(c.mods, c.key, c.takeover); got != c.want {
+			t.Fatalf("%s: passiveShouldHandle = %v, want %v", c.name, got, c.want)
+		}
+	}
+
+	if app.clipUI.selected != 0 {
+		t.Fatalf("selected = %d, want 0", app.clipUI.selected)
+	}
+	app.clipUI.handlePassiveKey(0, ui.KeyDown)
+	if app.clipUI.selected != 1 {
+		t.Fatalf("selected after passive down = %d, want 1", app.clipUI.selected)
+	}
+
+	app.clipUI.setPassive(true)
+	if app.clipUI.passiveHint() == "" {
+		t.Fatal("passive hint should not be empty")
+	}
+	app.clipUI.onPassiveTakeover()
+	if !app.clipUI.passiveTakeover {
+		t.Fatal("takeover flag should be set")
+	}
+	app.clipUI.setPassive(false)
+	if app.clipUI.passive || app.clipUI.passiveTakeover {
+		t.Fatal("passive state should reset")
+	}
+}

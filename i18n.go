@@ -53,6 +53,8 @@ var messages = map[Language]map[string]string{
 
 		"footer.total":     "共 %d 条",
 		"footer.shortcuts": "快捷键",
+		"passive.hint":     "按 %s 接管键盘",
+		"passive.active":   "键盘已接管 · 点击面板可输入",
 		"empty.title":      "暂无剪贴板记录",
 		"empty.hint":       "复制文字、图片或文件后会自动出现在这里",
 		"empty.search":     "没有匹配的记录",
@@ -330,6 +332,8 @@ var messages = map[Language]map[string]string{
 
 		"footer.total":     "%d items",
 		"footer.shortcuts": "Shortcuts",
+		"passive.hint":     "Press %s to take over the keyboard",
+		"passive.active":   "Keyboard captured · click the panel to type",
 		"empty.title":      "No clipboard items yet",
 		"empty.hint":       "Copy text, images or files and they appear here",
 		"empty.search":     "No matching items",

@@ -143,7 +143,8 @@ func (a *App) ensureClipboardWindow() {
 	})
 	win.OnBlur(func() {
 		if a.clipUI.pinned {
-			setClipboardPassiveHooks(a.clipboardWin, a.hideClipboardOutside)
+			a.clipUI.setPassive(true)
+			setClipboardPassiveHooks(a.clipboardWin, a.passiveHandlers())
 			a.syncClipboardQuickPaste()
 			return
 		}
@@ -224,15 +225,37 @@ func (a *App) showClipboard() {
 		a.clipboardWin.Show()
 		a.clipboardWin.Focus()
 		clearClipboardPassiveHooks()
+		a.clipUI.setPassive(false)
 		a.clipUI.focusSearch()
 	}
 	a.clipUI.afterShow()
 }
 
+// clipPassiveHandlers 是被动模式（窗口不激活显示）下钩子用到的回调。
+// ShouldHandle 在钩子线程调用，只能读设置这类线程安全的数据。
+type clipPassiveHandlers struct {
+	OutsideClick func()
+	InsideClick  func()
+	Takeover     func()
+	ShouldHandle func(mods ui.Modifiers, key ui.Key, takeover bool) bool
+	Handle       func(mods ui.Modifiers, key ui.Key)
+}
+
+func (a *App) passiveHandlers() clipPassiveHandlers {
+	return clipPassiveHandlers{
+		OutsideClick: a.hideClipboardOutside,
+		InsideClick:  func() { a.activateClipboardWindow() },
+		Takeover:     a.clipUI.onPassiveTakeover,
+		ShouldHandle: a.clipUI.passiveShouldHandle,
+		Handle:       a.clipUI.handlePassiveKey,
+	}
+}
+
 // showClipboardInactive 显示窗口但不激活，并接管键盘导航与外部点击关闭。
 func (a *App) showClipboardInactive() {
 	a.clipboardWin.ShowInactive()
-	setClipboardPassiveHooks(a.clipboardWin, a.hideClipboardOutside)
+	a.clipUI.setPassive(true)
+	setClipboardPassiveHooks(a.clipboardWin, a.passiveHandlers())
 	a.syncClipboardQuickPaste()
 }
 
@@ -257,12 +280,21 @@ func (a *App) syncClipboardQuickPaste() {
 // activateClipboard 把不激活显示的窗口升级为聚焦窗口并聚焦搜索框。钩子不在此
 // 撤销：激活失败时窗口仍需键盘导航，成功时 OnFocus 会撤销。
 func (a *App) activateClipboard() {
-	win := a.clipboardWin
-	if win == nil || win.IsDestroyed() || !win.IsVisible() || win.IsFocused() {
+	if !a.activateClipboardWindow() {
 		return
 	}
-	win.Focus()
 	a.clipUI.focusSearch()
+}
+
+// activateClipboardWindow 只把窗口升级为真焦点，不动内部焦点，交给触发它的
+// 那次点击或弹窗自己决定焦点落在哪里。
+func (a *App) activateClipboardWindow() bool {
+	win := a.clipboardWin
+	if win == nil || win.IsDestroyed() || !win.IsVisible() || win.IsFocused() {
+		return false
+	}
+	win.Focus()
+	return true
 }
 
 // maybeFocusClipboardSearch 在前台未编辑文本时聚焦搜索框。原生编辑控件

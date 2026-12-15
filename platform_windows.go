@@ -347,27 +347,43 @@ func suppressStartMenu() {
 // ---------------------------------------------------------------- 剪贴板被动窗口钩子
 //
 // 与 EcoPaste 一致：剪贴板窗口在 Windows 上以不激活方式显示，避免打断文件
-// 重命名等正在进行的编辑。窗口没有键盘焦点时，低级键盘钩子把导航键转发给
-// 窗口自身的 UI 处理；点击窗口外时关闭窗口。
+// 重命名等正在进行的编辑。窗口没有键盘焦点时，低级键盘钩子把按键交给应用
+// 自己的回调处理：未接管时只有导航键会触发接管，接管后也只吞掉面板绑定的
+// 按键，其余按键照常发给原来的窗口；点击窗口内升级为真焦点，点击窗口外
+// 关闭窗口。
 
 const (
 	whMouseLL     = 14
-	gwChild       = 5
 	wmLButtonDown = 0x0201
 	wmRButtonDown = 0x0204
 	wmMButtonDown = 0x0207
 	wmXButtonDown = 0x020B
 
-	vkShift  = 0x10
-	vkMenu   = 0x12
-	vkTab    = 0x09
-	vkReturn = 0x0D
-	vkEscape = 0x1B
-	vkSpace  = 0x20
-	vkLeft   = 0x25
-	vkUp     = 0x26
-	vkRight  = 0x27
-	vkDown   = 0x28
+	vkShift    = 0x10
+	vkMenu     = 0x12
+	vkTab      = 0x09
+	vkReturn   = 0x0D
+	vkEscape   = 0x1B
+	vkSpace    = 0x20
+	vkLeft     = 0x25
+	vkUp       = 0x26
+	vkRight    = 0x27
+	vkDown     = 0x28
+	vkHome     = 0x24
+	vkEnd      = 0x23
+	vkPageUp   = 0x21
+	vkPageDown = 0x22
+	vkBack     = 0x08
+	vkDelete   = 0x2E
+	vkInsert   = 0x2D
+	vkCapsLock = 0x14
+	vkLShift   = 0xA0
+	vkRShift   = 0xA1
+	vkLControl = 0xA2
+	vkRControl = 0xA3
+	vkLMenu    = 0xA4
+	vkRMenu    = 0xA5
+	vkF1       = 0x70
 )
 
 type point32 struct{ x, y int32 }
@@ -383,22 +399,19 @@ type msllHookStruct struct {
 }
 
 var (
-	procGetWindow       = user32.NewProc("GetWindow")
 	procGetWindowRect   = user32.NewProc("GetWindowRect")
-	procMapVirtualKey   = user32.NewProc("MapVirtualKeyW")
-	procPostMessage     = user32.NewProc("PostMessageW")
 	procIsWindowVisible = user32.NewProc("IsWindowVisible")
 
-	clipHooksOn     atomic.Bool
-	clipTopHWND     atomic.Uintptr
-	clipSurfaceHWND atomic.Uintptr
+	clipHooksOn  atomic.Bool
+	clipTopHWND  atomic.Uintptr
+	clipTakeover atomic.Bool
 
 	clipHookMu       sync.Mutex
 	clipHookThreadID uint32
 	clipHookStarting bool
 
-	clipOutsideMu sync.Mutex
-	clipOutside   func()
+	clipHandlersMu sync.RWMutex
+	clipHandlers   clipPassiveHandlers
 
 	clipQuickMu     sync.RWMutex
 	clipQuickFn     func(int)
@@ -411,9 +424,9 @@ var (
 	clipMouseCallback = syscall.NewCallback(clipMouseHookProc)
 )
 
-// setClipboardPassiveHooks 让不激活的剪贴板窗口仍可用键盘导航：
-// 键盘钩子把导航键转发进窗口，鼠标钩子负责点击窗口外时关闭。
-func setClipboardPassiveHooks(win *mygo.Window, onOutsideClick func()) {
+// setClipboardPassiveHooks 让不激活的剪贴板窗口仍可用键盘操作：键盘钩子按
+// 需接管并把按键交给 h.Handle，鼠标钩子负责窗口内点击升级与窗口外关闭。
+func setClipboardPassiveHooks(win *mygo.Window, h clipPassiveHandlers) {
 	if win == nil || win.IsDestroyed() {
 		return
 	}
@@ -421,24 +434,30 @@ func setClipboardPassiveHooks(win *mygo.Window, onOutsideClick func()) {
 	if top == 0 {
 		return
 	}
-	surface, _, _ := procGetWindow.Call(top, gwChild)
 	clipTopHWND.Store(top)
-	clipSurfaceHWND.Store(surface)
-	clipOutsideMu.Lock()
-	clipOutside = onOutsideClick
-	clipOutsideMu.Unlock()
+	clipHandlersMu.Lock()
+	clipHandlers = h
+	clipHandlersMu.Unlock()
+	clipTakeover.Store(false)
 	clipHooksOn.Store(true)
 	startClipboardHookLoop()
 }
 
 func clearClipboardPassiveHooks() {
 	clipHooksOn.Store(false)
+	clipTakeover.Store(false)
 	clipHookMu.Lock()
 	tid := clipHookThreadID
 	clipHookMu.Unlock()
 	if tid != 0 {
 		procPostThreadMessageW.Call(uintptr(tid), wmQuit, 0, 0)
 	}
+}
+
+func clipPassiveHandler() clipPassiveHandlers {
+	clipHandlersMu.RLock()
+	defer clipHandlersMu.RUnlock()
+	return clipHandlers
 }
 
 // setClipboardQuickPaste 注册“前缀修饰键 + 数字”的快捷粘贴通道：窗口未聚焦
@@ -602,40 +621,68 @@ func clipKeyboardHookProc(code int32, wparam, lparam uintptr) uintptr {
 		return callNextHook(code, wparam, lparam)
 	}
 	kbd := (*kbdLLHookStruct)(pointerFromUintptr(lparam))
-	if kbd.flags&llkhfInjected != 0 || clipSurfaceHWND.Load() == 0 {
+	if kbd.flags&llkhfInjected != 0 {
 		return callNextHook(code, wparam, lparam)
 	}
 	// 窗口未聚焦时也响应“前缀修饰键 + 数字”，并吞掉这次按键。
 	if clipQuickPasteKey(uint32(wparam), kbd.vkCode) {
 		return 1
 	}
-	if clipKeyboardModifierDown() || !clipForwardKey(kbd.vkCode) {
-		return callNextHook(code, wparam, lparam)
-	}
 
 	switch uint32(wparam) {
-	case wmKeyDown, wmSysKeyDown:
-		clipConsumedMu.Lock()
-		repeat := clipConsumed[kbd.vkCode]
-		clipConsumed[kbd.vkCode] = true
-		clipConsumedMu.Unlock()
-		// 按住空格只切换一次预览，方向键的重复仍在按住时持续转发。
-		if repeat && kbd.vkCode == vkSpace {
-			return 1
-		}
-		postClipboardKey(true, kbd.vkCode)
-		return 1
 	case wmKeyUp, wmSysKeyUp:
 		clipConsumedMu.Lock()
 		used := clipConsumed[kbd.vkCode]
 		delete(clipConsumed, kbd.vkCode)
 		clipConsumedMu.Unlock()
 		if used {
-			postClipboardKey(false, kbd.vkCode)
 			return 1
 		}
+		return callNextHook(code, wparam, lparam)
+	case wmKeyDown, wmSysKeyDown:
+	default:
+		return callNextHook(code, wparam, lparam)
 	}
-	return callNextHook(code, wparam, lparam)
+
+	// Win 组合键留给系统；修饰键本身与无法识别的键不参与接管。
+	if winKeyDown() {
+		return callNextHook(code, wparam, lparam)
+	}
+	key, ok := clipKeyFromVK(kbd.vkCode)
+	if !ok {
+		return callNextHook(code, wparam, lparam)
+	}
+	h := clipPassiveHandler()
+	if h.ShouldHandle == nil || h.Handle == nil {
+		return callNextHook(code, wparam, lparam)
+	}
+	mods := clipModifiers()
+	takeover := clipTakeover.Load()
+	if !h.ShouldHandle(mods, key, takeover) {
+		return callNextHook(code, wparam, lparam)
+	}
+
+	clipConsumedMu.Lock()
+	repeat := clipConsumed[kbd.vkCode]
+	clipConsumed[kbd.vkCode] = true
+	clipConsumedMu.Unlock()
+
+	if !takeover {
+		clipTakeover.Store(true)
+		if h.Takeover != nil {
+			fn := h.Takeover
+			go func() { mygo.RunOnMain(fn) }()
+		}
+	}
+	// 按住空格只切换一次预览，其余按键的重复照常处理。
+	if repeat && key == ui.KeySpace {
+		return 1
+	}
+	handle := h.Handle
+	go func() {
+		mygo.RunOnMain(func() { handle(mods, key) })
+	}()
+	return 1
 }
 
 func clipMouseHookProc(code int32, wparam, lparam uintptr) uintptr {
@@ -648,30 +695,20 @@ func clipMouseHookProc(code int32, wparam, lparam uintptr) uintptr {
 		return callNextHook(code, wparam, lparam)
 	}
 	mi := (*msllHookStruct)(pointerFromUintptr(lparam))
+	h := clipPassiveHandler()
 	if pointInWindow(clipTopHWND.Load(), mi.pt.x, mi.pt.y) {
+		// 点击面板：升级为真焦点，之后的按键由窗口自己处理。
+		if h.InsideClick != nil {
+			fn := h.InsideClick
+			go func() { mygo.RunOnMain(fn) }()
+		}
 		return callNextHook(code, wparam, lparam)
 	}
-	clipOutsideMu.Lock()
-	fn := clipOutside
-	clipOutsideMu.Unlock()
-	if fn != nil {
+	if h.OutsideClick != nil {
+		fn := h.OutsideClick
 		go fn()
 	}
 	return callNextHook(code, wparam, lparam)
-}
-
-// clipForwardKey 只转发无修饰键的导航与确认键；Ctrl 组合键无法在无焦点时
-// 还原修饰状态，留给前台应用。
-func clipForwardKey(vk uint32) bool {
-	switch vk {
-	case vkLeft, vkRight, vkUp, vkDown, vkReturn, vkEscape, vkTab, vkSpace:
-		return true
-	}
-	return false
-}
-
-func clipKeyboardModifierDown() bool {
-	return isAsyncKeyDown(vkControl) || isAsyncKeyDown(vkMenu) || winKeyDown()
 }
 
 func isAsyncKeyDown(vk uintptr) bool {
@@ -679,30 +716,89 @@ func isAsyncKeyDown(vk uintptr) bool {
 	return uint16(r)&0x8000 != 0
 }
 
-// postClipboardKey 把按键消息投递给窗口自绘表面，让 UI 像有焦点时一样处理。
-func postClipboardKey(down bool, vk uint32) {
-	hwnd := clipSurfaceHWND.Load()
-	if hwnd == 0 {
-		return
+// clipModifiers 读取当前按住的修饰键。钩子线程自己读全局键盘状态，因此带
+// 修饰键的面板快捷键在窗口没有焦点时同样可用。
+func clipModifiers() ui.Modifiers {
+	var mods ui.Modifiers
+	if isAsyncKeyDown(vkControl) {
+		mods |= ui.Ctrl
 	}
-	sc, _, _ := procMapVirtualKey.Call(uintptr(vk), 0)
-	lp := uintptr(1) | ((sc & 0xff) << 16)
-	if clipExtendedKey(vk) {
-		lp |= 1 << 24
+	if isAsyncKeyDown(vkMenu) {
+		mods |= ui.Alt
 	}
-	if down {
-		procPostMessage.Call(hwnd, uintptr(wmKeyDown), uintptr(vk), lp)
-		return
+	if isAsyncKeyDown(vkShift) {
+		mods |= ui.Shift
 	}
-	procPostMessage.Call(hwnd, uintptr(wmKeyUp), uintptr(vk), lp|1<<30|1<<31)
+	return mods
 }
 
-func clipExtendedKey(vk uint32) bool {
+// clipKeyFromVK 把虚拟键码映射为 MyGo 的按键。修饰键与无法识别的键返回
+// false，按键照常发给原来的窗口。
+func clipKeyFromVK(vk uint32) (ui.Key, bool) {
 	switch vk {
-	case vkLeft, vkRight, vkUp, vkDown:
-		return true
+	case vkLeft:
+		return ui.KeyLeft, true
+	case vkRight:
+		return ui.KeyRight, true
+	case vkUp:
+		return ui.KeyUp, true
+	case vkDown:
+		return ui.KeyDown, true
+	case vkHome:
+		return ui.KeyHome, true
+	case vkEnd:
+		return ui.KeyEnd, true
+	case vkPageUp:
+		return ui.KeyPageUp, true
+	case vkPageDown:
+		return ui.KeyPageDown, true
+	case vkReturn:
+		return ui.KeyEnter, true
+	case vkEscape:
+		return ui.KeyEscape, true
+	case vkTab:
+		return ui.KeyTab, true
+	case vkSpace:
+		return ui.KeySpace, true
+	case vkBack:
+		return ui.KeyBackspace, true
+	case vkDelete:
+		return ui.KeyDelete, true
+	case vkInsert:
+		return ui.KeyInsert, true
+	case 0xBD: // VK_OEM_MINUS
+		return ui.KeyMinus, true
+	case 0xBB: // VK_OEM_PLUS
+		return ui.KeyEqual, true
+	case 0xBC: // VK_OEM_COMMA
+		return ui.KeyComma, true
+	case 0xBE: // VK_OEM_PERIOD
+		return ui.KeyPeriod, true
+	case 0xBF: // VK_OEM_2
+		return ui.KeySlash, true
+	case 0xBA: // VK_OEM_1
+		return ui.KeySemicolon, true
+	case 0xDE: // VK_OEM_7
+		return ui.KeyQuote, true
+	case 0xDB: // VK_OEM_4
+		return ui.KeyBracketLeft, true
+	case 0xDD: // VK_OEM_6
+		return ui.KeyBracketRight, true
+	case 0xDC: // VK_OEM_5
+		return ui.KeyBackslash, true
+	case 0xC0: // VK_OEM_3
+		return ui.KeyBackquote, true
 	}
-	return false
+	if vk >= 'A' && vk <= 'Z' {
+		return letterKeys[vk-'A'], true
+	}
+	if vk >= '0' && vk <= '9' {
+		return digitKeys[vk-'0'], true
+	}
+	if vk >= vkF1 && vk < vkF1+12 {
+		return functionKeys[vk-vkF1], true
+	}
+	return 0, false
 }
 
 func pointInWindow(hwnd uintptr, x, y int32) bool {
